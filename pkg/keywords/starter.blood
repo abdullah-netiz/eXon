@@ -11,22 +11,19 @@ pub const STARTER: str = r#"# Your EXON keywords. Type a keyword in any EXON pan
 #
 # confirm = true      asks before running
 # keep_going = true   carries on after a step fails
+# scan = "target"     {target} is something to test: refuse it unless the open case allows it
 
 [byakugan]
-about = "See through a target: DNS, open ports, web headers. Only scan what you may test."
+about = "See through a target: DNS, open ports, web headers. Works on what your open case allows."
 confirm = true
 keep_going = true
-steps = [
-    "dig +short {target}",
-    "nmap -sV --top-ports 100 {target}",
-    "curl -sSIL --max-time 10 {target}",
-]
+steps = ["exon dns {target}", "exon ports {target}", "exon http {target}"]
 
 [ryoiki]
 about = "Domain expansion: a domain's DNS records and owner"
 keep_going = true
 steps = [
-    "dig +noall +answer {domain} A {domain} AAAA {domain} MX {domain} NS {domain} TXT",
+    "exon dns {domain}",
     "whois {domain} | head -n 40",
 ]
 
