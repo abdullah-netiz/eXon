@@ -220,40 +220,64 @@ pub fn Frame.palette_line_at(f: Frame, c: Commands, x: f32, y: f32) -> Option<u6
     if row < f.palette_rows(c) && at < c.picker.shown.len() { .Some(at) } else { .None }
 }
 
-/// On the overlay plane, because the terminal's text would otherwise show through.
-priv fn commands_layer(f: Frame, c: Commands, mut v: ui.View<Msg>) {
+/// The words around a search box: what is typed, what stands there while it is empty, and the foot.
+pub struct BoxText {
+    pub name: str
+    pub typed: str
+    pub empty: str
+    pub help: str
+    /// `help` says what went wrong.
+    pub trouble: bool = false
+    pub count: str
+    /// Room kept free at the right of what is typed.
+    pub aside: f32 = 14.0
+}
+
+/// A search box over the whole window, with `body` between its line and its foot. On the overlay
+/// plane, because the terminal's text would otherwise show through.
+priv fn search_box(f: Frame, r: ui.Rect, t: BoxText, mut v: ui.View<Msg>, body: (mut ui.View<Msg>) -> ()) {
     let p = f.palette
-    let r = f.palette_rect(c)
-    v.col("commands", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(p.bg, 0.4)), overlay: true }) }) { mut v =>
+    v.col(t.name, ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(p.bg, 0.4)), overlay: true }) }) { mut v =>
         fill(mut v, r.x, r.y, r.w, r.h, p.surface, 1.0)
         halo(f, mut v, r, p.border_active, 12)
         outline(mut v, r, p.border_active)
         fill(mut v, r.x, r.y, 38.0, 3.0, p.accent, 1.0)
         let left = r.x + 16.0
         let wide = r.w - 32.0
-        let (prompt, empty) = c.prompt()
-        if prompt.is_empty() { label(mut v, left + 14.0, r.y + 13.0, wide, empty, 13.0, p.text_faint, .Left) }
-        label(mut v, left, r.y + 13.0, wide, fit(prompt, wide - 14.0, 13.0), 13.0, p.text, .Left)
-        let typed: u64 = 0
-        for _ch in fit(prompt, wide - 14.0, 13.0).chars() { typed += 1 }
-        fill(mut v, left + typed.to_f32() * 7.8 + 2.0, r.y + 13.0, 7.0, 16.0, p.accent, 0.9)
+        if t.typed.is_empty() { label(mut v, left + 14.0, r.y + 13.0, wide, t.empty, 13.0, p.text_faint, .Left) }
+        let shown = fit(t.typed, wide - t.aside, 13.0)
+        label(mut v, left, r.y + 13.0, wide, shown, 13.0, p.text, .Left)
+        fill(mut v, left + exon.page.width(shown).to_f32() * 7.8 + 2.0, r.y + 13.0, 7.0, 16.0, p.accent, 0.9)
         fill(mut v, r.x, r.y + PALETTE_HEAD - 1.0, r.w, 1.0, p.border, 1.0)
-
-        let rows = if c.asking is .Some(_) { 0 } else { f.palette_rows(c) }
-        let first = c.picker.scroll(rows)
-        for i in 0..rows {
-            let at = first + i
-            if at >= c.picker.shown.len() { break }
-            let y = r.y + PALETTE_HEAD + PALETTE_ROW * i.to_f32()
-            palette_line(f, c, c.choices[c.picker.shown[at]], ui.Rect.new(r.x + 1.0, y, r.w - 2.0, PALETTE_ROW), at == c.picker.selected, mut v)
-        }
-        if c.asking is .Some(q) { label(mut v, left, r.y + PALETTE_HEAD + 6.0, wide, fit(question_text(q), wide, SMALL), SMALL, p.text_dim, .Left) } else if c.picker.shown.is_empty() { label(mut v, left, r.y + PALETTE_HEAD + 6.0, wide, "Nothing matches", SMALL, p.text_dim, .Left) }
-
+        body(mut v)
         let foot = r.y + r.h - PALETTE_FOOT
         fill(mut v, r.x, foot, r.w, 1.0, p.border, 1.0)
-        let help = if c.message.is_empty() { c.help() } else { c.message }
-        label(mut v, left, foot + 8.0, wide - 60.0, fit(help, wide - 60.0, TINY), TINY, if c.message.is_empty() { p.text_dim } else { p.danger }, .Left)
-        if c.asking is .None { label(mut v, left, foot + 8.0, wide, "${c.picker.shown.len()} of ${c.choices.len()}", TINY, p.text_faint, .Right) }
+        label(mut v, left, foot + 8.0, wide - 60.0, fit(t.help, wide - 60.0, TINY), TINY, if t.trouble { p.danger } else { p.text_dim }, .Left)
+        label(mut v, left, foot + 8.0, wide, t.count, TINY, p.text_faint, .Right)
+    }
+}
+
+priv fn commands_layer(f: Frame, c: Commands, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let r = f.palette_rect(c)
+    let (typed, empty) = c.prompt()
+    let count = if c.asking is .None { "${c.picker.shown.len()} of ${c.choices.len()}" } else { "" }
+    search_box(f, r, BoxText { name: "commands", typed, empty, help: if c.message.is_empty() { c.help() } else { c.message }, trouble: !c.message.is_empty(), count }, mut v) { mut v =>
+        let line = ui.Rect.new(r.x + 16.0, r.y + PALETTE_HEAD + 6.0, r.w - 32.0, PALETTE_ROW)
+        if c.asking is .Some(q) {
+            label(mut v, line.x, line.y, line.w, fit(question_text(q), line.w, SMALL), SMALL, p.text_dim, .Left)
+        } else if c.picker.shown.is_empty() {
+            label(mut v, line.x, line.y, line.w, "Nothing matches", SMALL, p.text_dim, .Left)
+        } else {
+            let rows = f.palette_rows(c)
+            let first = c.picker.scroll(rows)
+            for i in 0..rows {
+                let at = first + i
+                if at >= c.picker.shown.len() { break }
+                let y = r.y + PALETTE_HEAD + PALETTE_ROW * i.to_f32()
+                palette_line(f, c, c.choices[c.picker.shown[at]], ui.Rect.new(r.x + 1.0, y, r.w - 2.0, PALETTE_ROW), at == c.picker.selected, mut v)
+            }
+        }
     }
 }
 

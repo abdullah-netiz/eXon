@@ -467,3 +467,32 @@ test "editors and conversations are not part of a session" {
     f.panes[0].launch = .Program { args: ["exon", "ask"] }
     assert f.session().tabs.is_empty() && f.session().active == 0
 }
+
+test "the search starts from what is typed and not entered" {
+    let p = shown_pane("${PROMPT}git sta")
+    assert typed_so_far(mut p) == "git sta"
+    let running = shown_pane("${PROMPT}ping x\r\n\x1b]133;C\x07one")
+    assert typed_so_far(mut running) == ""
+    let empty = shown_pane("${PROMPT}ls\r\n\x1b]133;C\x07a\r\n\x1b]133;D;0\x07$PROMPT")
+    assert typed_so_far(mut empty) == ""
+    let server = shown_pane("${PROMPT}x")
+    server.launch = .Server { name: "web" }
+    assert typed_so_far(mut server) == ""
+}
+
+test "the history list fits its window and finds the line under a click" {
+    let hits = [Remembered { command: std.text.show(i), folder: "", ago: "", failed: false } for i in 0..40u64]
+    let r = Recall { origin: 1, query: "x", scope: .Everywhere, hits, selected: 0, known: 40, typed: false }
+    for h in [300.0f32, 500.0, 820.0] {
+        let f = sample_frame(700.0, 1)
+        f.h = h
+        let at = f.recall_rect(r)
+        assert at.y + at.h <= h && at.x >= 0.0 && at.x + at.w <= 700.0
+        assert f.recall_line_at(r, at.x + 5.0, at.y + PALETTE_HEAD + 1.0) == .Some(0) && f.recall_line_at(r, at.x + 5.0, at.y + 5.0) is .None
+    }
+    // One more line than hits: the one that asks the assistant.
+    r.step(false, 1)
+    assert r.selected == 40 && r.lines() == 41
+    r.step(true, 1)
+    assert r.selected == 0
+}

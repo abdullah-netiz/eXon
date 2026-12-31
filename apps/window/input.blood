@@ -43,6 +43,10 @@ priv fn handle(mut app: App, shells: view Shells, window: u64, ev: ui.engine.Hos
         app.windows[w].x = ev.a.to_f32() / 16.0
         app.windows[w].y = ev.b.to_f32() / 16.0
     }
+    if w == 0 && app.frame.recall is .Some(_) {
+        recall_input(mut app, shells, ev, text, now)
+        return
+    }
     if w == 0 && app.frame.commands is .Some(_) {
         commands_input(mut app, shells, ev, text, now)
         return

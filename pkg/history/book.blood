@@ -1,0 +1,198 @@
+/// Finding a command again: each different one once, with where, when and how often it was run.
+namespace exon.history
+
+@derive(Copy)
+pub struct Use {
+    pub at: u64
+    pub status: Option<u64>
+    /// The folder's number in the book.
+    priv folder: u64
+}
+
+pub struct Known {
+    pub command: str
+    /// The oldest first.
+    pub uses: Vec<Use>
+    /// For comparing without regard to case.
+    priv lower: str
+}
+
+pub struct Book {
+    pub known: Vec<Known>
+    priv folders: Vec<str>
+}
+
+/// More different commands than this are not searched; the oldest are left out.
+priv const MOST_KNOWN: u64 = 20_000
+
+/// `older` is what another shell remembers, which knows no folders and often no times.
+pub fn Book.new(own: Vec<Entry>, older: Vec<Entry>) -> Book {
+    let b = Book { known: [], folders: [""] }
+    let index: Map<str, u64> = Map.new()
+    let places: Map<str, u64> = Map.new()
+    places.insert("", 0)
+    for list in [older.view_of(), own.view_of()] {
+        for e in list {
+            let place = places.lookup(e.folder) ?? b.folders.len()
+            if place == b.folders.len() {
+                places.insert(e.folder.clone(), place)
+                b.folders.push(e.folder.clone())
+            }
+            let i = index.lookup(e.command) ?? b.known.len()
+            if i == b.known.len() {
+                index.insert(e.command.clone(), i)
+                b.known.push(Known { command: e.command.clone(), uses: [], lower: std.text.ascii_lower_str(e.command) })
+            }
+            b.known[i].uses.push(Use { at: e.at, status: e.status, folder: place })
+        }
+    }
+    if b.known.len() > MOST_KNOWN { b.known = b.known.slice(b.known.len() - MOST_KNOWN, b.known.len()) }
+    b
+}
+
+pub fn Book.folder(b: Book, u: Use) -> str { b.folders[u.folder].clone() }
+
+/// Which commands count.
+@derive(Copy, Eq, Show)
+pub enum Scope {
+    Everywhere
+    /// Run in this folder.
+    Here
+    /// Run anywhere in this project.
+    Project
+    /// Ended with an error the last time.
+    Failed
+}
+
+pub fn Scope.next(s: Scope) -> Scope {
+    match s {
+        .Everywhere => .Here
+        .Here => .Project
+        .Project => .Failed
+        .Failed => .Everywhere
+    }
+}
+
+pub fn Scope.title(s: Scope) -> str {
+    match s {
+        .Everywhere => "everywhere"
+        .Here => "in this folder"
+        .Project => "in this project"
+        .Failed => "failed"
+    }
+}
+
+/// Where and when the person is searching.
+pub struct Place {
+    pub folder: str
+    /// The top folder of the project, or empty outside of one.
+    pub project: str
+    pub now: u64
+}
+
+/// A command that matches, with the use that fits the scope best: the latest one.
+@derive(Copy)
+pub struct Hit {
+    pub known: u64
+    pub last: Use
+    priv score: f32
+}
+
+/// The commands that match every word of the query, the best first. A word can stand in the command or
+/// in the name of the folder it ran in. If nothing matches, small typos are forgiven.
+pub fn Book.search(b: Book, query: str, scope: Scope, place: Place, most: u64) -> Vec<Hit> {
+    let words = [w.clone() for w in std.text.ascii_lower_str(query).split(" ") if !w.is_empty()]
+    let hits = b.matching(words, scope, place, false)
+    if hits.is_empty() && !words.is_empty() { hits = b.matching(words, scope, place, true) }
+    hits.sort_by { x, y => if x.score > y.score { Ordering.Less } else if x.score < y.score { Ordering.Greater } else { y.known.cmp(x.known) } }
+    hits.truncate(most)
+    hits
+}
+
+priv fn Book.matching(b: Book, words: Vec<str>, scope: Scope, place: Place, loose: bool) -> Vec<Hit> {
+    // Folder names are few, so each is looked at once.
+    let lower = [std.text.ascii_lower_str(f) for f in b.folders]
+    let inside = [is_inside(f, place.project) for f in b.folders]
+    let out: Vec<Hit> = []
+    for i in 0..b.known.len() {
+        let k = b.known[i]
+        let last: Option<Use> = .None
+        let here: u64 = 0
+        let near: u64 = 0
+        for u in k.uses {
+            let is_here = !place.folder.is_empty() && b.folders[u.folder] == place.folder
+            if is_here { here += 1 }
+            if inside[u.folder] { near += 1 }
+            let counts = match scope {
+                .Everywhere | .Failed => true
+                .Here => is_here
+                .Project => inside[u.folder]
+            }
+            if counts { last = .Some(u) }
+        }
+        let .Some(use_) = last else { continue }
+        if scope is .Failed && !is_failure(use_.status) { continue }
+        let text = 0.0f32
+        let all = for w in words {
+            let found = word_score(k.lower, w, loose)
+            if found == 0.0 {
+                // `npm butler` finds the npm commands of that folder.
+                for u in k.uses { if lower[u.folder].contains(w) { found = 0.6 } }
+            }
+            if found == 0.0 { break false }
+            text += found
+        } else { true }
+        if !all { continue }
+        let score = text * 3.0 + recency(use_.at, place.now) * 2.0 + std.f32.log2(k.uses.len().to_f32() + 1.0) * 0.5
+        if here > 0 { score += 1.2 } else if near > 0 { score += 0.7 }
+        if is_failure(use_.status) && !(scope is .Failed) { score -= 0.6 }
+        // Of two that match alike, the shorter is usually meant.
+        score -= std.f32.min(k.command.len().to_f32() / 200.0, 0.8)
+        // What another shell remembers has no time, but its order still tells which is newer.
+        if use_.at == 0 { score += i.to_f32() / (b.known.len() + 1).to_f32() * 0.5 }
+        out.push(Hit { known: i, last: use_, score })
+    }
+    out
+}
+
+/// Ctrl+C is a way to end a program, not a failure.
+pub fn is_failure(status: Option<u64>) -> bool { status is .Some(n) && n != 0 && n != 130 }
+
+priv fn is_inside(folder: str, project: str) -> bool { !project.is_empty() && (folder == project || folder.starts_with("$project/")) }
+
+/// 1 for now, a half after a week, and ever less from there. 0 when the time isn't known.
+priv fn recency(at: u64, now: u64) -> f32 {
+    if at == 0 { return 0.0 }
+    let days = (now - std.num.min(at, now)).to_f32() / 86_400.0
+    1.0 / (1.0 + days / 7.0)
+}
+
+/// How well a word of the query matches a command, 0 for not at all.
+priv fn word_score(command: str, word: str, loose: bool) -> f32 {
+    let at = command.find(word) ?? command.len()
+    if at < command.len() {
+        if at == 0 { return 1.5 }
+        // The start of a word counts more than its middle.
+        let start = false
+        let i = at
+        while i < command.len() {
+            if !std.text.is_ascii_alnum(command.byte(i - 1)) { start = true }
+            i = std.text.find_from(command, word, i + 1) ?? command.len()
+        }
+        return if start { 1.2 } else { 0.8 }
+    }
+    if !loose || word.len() < 3 { return 0.0 }
+    let most: u64 = if word.len() >= 8 { 2 } else { 1 }
+    for part in command.replace("/", " ").replace("=", " ").replace("-", " ").replace("_", " ").split(" ") {
+        if part.len() + most < word.len() || part.len() > word.len() + most { continue }
+        if std.text.damerau_levenshtein(part, word, most) is .Some(_) { return 0.5 }
+    }
+    0.0
+}
+
+/// `just now`, `5 min`, `3 h`, `12 d` or `2 y` ago, or nothing when it isn't known.
+pub fn ago(at: u64, now: u64) -> str {
+    if at == 0 { return "" }
+    let s = now - std.num.min(at, now)
+    if s < 60 { "just now" } else if s < 3_600 { "${s / 60} min" } else if s < 86_400 { "${s / 3_600} h" } else if s < 86_400 * 365 { "${s / 86_400} d" } else { "${s / (86_400 * 365)} y" }
+}

@@ -37,6 +37,8 @@ priv struct App {
     grabbed: Option<u64> = .None
     /// Conversations with the assistant.
     asking: Vec<Asking>
+    /// What the open search looks through; empty while it is closed.
+    book: exon.history.Book
     keeper: Option<Keeper> = .None
     /// The arrangement may differ from what `keeper` last wrote.
     remember: bool = false
@@ -196,7 +198,7 @@ priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.Windo
             home: home.dir.clone(), keywords: [], servers: [], seen: [], research: CaseView.none(), panels: settings.show_panels, popped: [], boot: boot.frame(now)
             problem: problem_line(problems), hint: palette_hint(settings.keys), commands: .None, settings
         }
-        windows: [main], home, boot, offscreen, asking: []
+        windows: [main], home, boot, offscreen, asking: [], book: exon.history.Book.new([], [])
     }
 }
 
@@ -204,6 +206,7 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
     needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.Log }
 {
     let started = std.sys.Clock.now()
+    prepare_history(mut app)
     if app.keeper is .Some(k) && read_session(k.text) is .Some(s) { restore(mut app, shells, s, started) }
     if app.frame.tabs.is_empty() && !new_tab(mut app, shells, "", started) { return 1 }
     let events = std.buf.filled<ui.engine.HostEvent>(EVENTS, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })

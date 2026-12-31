@@ -75,6 +75,8 @@ pub struct Frame {
     pub hint: str
     /// The palette, while it is open.
     pub commands: Option<Commands>
+    /// The search in the command history, while it is open.
+    pub recall: Option<Recall> = .None
     pub boot: exon.boot.Frame
 }
 
@@ -183,6 +185,7 @@ priv fn main_window(f: Frame, mut v: ui.View<Msg>) {
     for pane in placed { terminal(f, pane.id, inside(pane.rect), mut v) }
     if f.focused { for pane in placed { if pane.id == current { inner_light(f, mut v, ui.Rect.new(pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h)) } } }
     if f.commands is .Some(c) { commands_layer(f, c, mut v) }
+    if f.recall is .Some(r) { recall_layer(f, r, mut v) }
     if f.boot.cover > 0.0 { boot_layer(f, mut v) }
 }
 

@@ -77,6 +77,11 @@ pub fn usual_question(m: Moment) -> str {
     }
 }
 
+/// For finding a command again among those that were run.
+pub fn history_question(wanted: str) -> str {
+    "The output is a list of commands I ran before. Which one do I mean: $wanted\nGive it exactly as it stands there, in a block of its own, and the next best ones if there is doubt. If none fits, say so and suggest one."
+}
+
 /// The start and the end of a long output: errors stand at the end, and what was going on at the start.
 pub fn shortened(text: str) -> str {
     let lines = [exon.page.short(exon.page.clean(l), MOST_LINE) for l in text.lines()]

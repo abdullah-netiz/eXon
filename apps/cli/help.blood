@@ -10,6 +10,7 @@ EXON's command line. `exon help WORD` says more about each.
   Your own commands
     key         list, add and change your keywords
     run         run a keyword by name
+    history     find a command that you ran before
 
   Places
     server      save SSH servers and connect to them
@@ -30,8 +31,8 @@ EXON's command line. `exon help WORD` says more about each.
 """
 
 /// Each page with the words that lead to it.
-priv const PAGES: [(str, str); 7] = [
-    ("ask assistant", ASK_HELP), ("key keys run", KEY_HELP), ("server servers", SERVER_HELP), ("settings autostart", SETTINGS_HELP), ("case cases", CASE_HELP)
+priv const PAGES: [(str, str); 8] = [
+    ("ask assistant", ASK_HELP), ("key keys run", KEY_HELP), ("history", HISTORY_HELP), ("server servers", SERVER_HELP), ("settings autostart", SETTINGS_HELP), ("case cases", CASE_HELP)
     ("dns http ports discover packets hash logs research", RESEARCH_HELP), ("finding findings report", FINDING_HELP)
 ]
 
@@ -49,6 +50,7 @@ The assistant. It answers questions about the terminal, explains errors, and sug
   make 2>&1 | exon ask why           ask about what a program prints
       --yes                            send without asking first
       --show                           print what would be sent, and send nothing
+      --history                        look through your command history for the one you describe
 
 In EXON, Ctrl+Shift+E explains the last command, and Ctrl+Shift+A asks anything about it.
 
@@ -57,6 +59,23 @@ sent, and you can read all of it first. A command that it suggests only runs aft
 
 It uses Claude Code, as you are signed in there. `exon settings` can name another program under
 [assistant], or turn it off.
+"""
+
+priv const HISTORY_HELP: str = """
+The commands you ran. In EXON, Ctrl+Shift+H searches them and puts one at your prompt.
+
+  exon history [WORDS...]            the commands with all these words, the best match last
+      --here                           only those run in this folder
+      --project                        only those run in this Git project
+      --failed                         only those that ended with an error
+      --limit N                        how many; 25 unless you say so
+  exon history forget WORDS...       take those with all these words out of EXON's file
+  exon history forget --all          take out everything
+  exon ask --history WORDS...        let the assistant look for the one you mean
+
+A word can stand in the command or in the name of the folder it ran in. EXON notes commands typed into
+Bash in its own panes, in a file that only you can read, and reads ~/.bash_history as well. A command
+typed after a space is not noted. To note nothing, set record = false with `exon settings`.
 """
 
 priv const KEY_HELP: str = """

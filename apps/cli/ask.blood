@@ -16,12 +16,15 @@ priv const SILENCE_NS: u64 = 120_000_000_000
 pub fn ask_command(args: [str]) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
 {
-    let a = Args.read(args, ["--yes", "--show"], ["--about", "--reply"])?
+    let a = Args.read(args, ["--yes", "--show", "--history"], ["--about", "--reply"])?
     let paths = locate()?
     let choice = exon.settings.read(read_text_file(paths.settings)?).settings.assistant
-    let about = moment_from(a.value("--about"))?
+    let from_history = a.has("--history")
+    if from_history && a.words.is_empty() { fail Refusal { message: "describe the command you look for, for example: exon ask --history the ffmpeg one that made a gif" } }
+    let about: Option<exon.assistant.Moment> = if from_history { .Some(history_moment(paths, std.text.join(a.words, " "))?) } else { moment_from(a.value("--about"))? }
     let instructions = exon.assistant.instructions(machine())
     let question = exon.page.clean(std.text.join(a.words, " "))
+    if from_history { question = exon.assistant.history_question(question) }
     if a.has("--show") {
         let (message, _) = exon.assistant.compose(if question.is_empty() && about is .Some(m) { exon.assistant.usual_question(m) } else { question }, about)
         say("$instructions\n\n---\n\n$message")?
@@ -47,7 +50,7 @@ pub fn ask_command(args: [str]) -> u8
         }
     }
     let (message, masked) = exon.assistant.compose(question, about)
-    if about is .Some(m) && !a.has("--yes") && !input.is_closed() && !agreed(mut input, m, message, masked, who, paths, paint)? { return INTERRUPTED }
+    if about is .Some(m) && !a.has("--yes") && !input.is_closed() && !agreed(mut input, if from_history { "your question and ${exon.page.count(m.output.lines().len(), "command")} from your history" } else if m.command.is_empty() { "your question and ${exon.page.count(m.output.lines().len(), "line")} of text" } else { "your question, the command and what it printed (${exon.page.count(m.output.lines().len(), "line")})" }, message, masked, who, paths, paint)? { return INTERRUPTED }
 
     converse(Talk { choice, found, instructions, folder: talk_folder(paths)?, reply: a.value("--reply"), paint }, mut input, message)?
 }
@@ -153,11 +156,9 @@ priv fn run_picked(mut input: Keyboard, command: str, paint: Paint) needs { std.
 }
 
 /// Says what is about to leave this computer, and lets the person read every word of it.
-priv fn agreed(mut input: Keyboard, m: exon.assistant.Moment, message: str, masked: u64, who: str, paths: Paths, paint: Paint) -> bool
+priv fn agreed(mut input: Keyboard, what: str, message: str, masked: u64, who: str, paths: Paths, paint: Paint) -> bool
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
 {
-    let lines = message.lines().len()
-    let what = if m.command.is_empty() { "your question and ${exon.page.count(lines, "line")} of text" } else { "your question, the command and what it printed (${exon.page.count(lines, "line")})" }
     std.sys.Stdio.write_out("\n")?
     tell([exon.page.span(.Strong, "  This goes to $who")])?
     tell([exon.page.span(.Plain, "  $what")])?

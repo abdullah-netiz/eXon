@@ -81,6 +81,11 @@ priv fn perform(mut app: App, shells: view Shells, w: u64, action: exon.commands
         .BiggerText => resize_text(mut app, shells, app.frame.settings.font_size + 1.0, now)
         .SmallerText => resize_text(mut app, shells, app.frame.settings.font_size - 1.0, now)
         .NormalText => resize_text(mut app, shells, exon.settings.USUAL_FONT, now)
+        .History => {
+            let .Some(id) = pane else { return false }
+            if w != 0 { return false }
+            open_recall(mut app, id)
+        }
         .Ask | .Explain => {
             let .Some(id) = pane else { return false }
             open_assistant(mut app, shells, id, action is .Explain, now)

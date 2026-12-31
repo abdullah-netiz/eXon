@@ -20,6 +20,8 @@ pub struct Paths {
     /// The folder that holds every research case, and the file that names the open one.
     pub cases: str
     pub current_case: str
+    /// The commands that EXON's panes noted.
+    pub history: str
 }
 
 /// Marks a launcher as ours, so cleaning up never deletes a file someone else put there.
@@ -34,6 +36,7 @@ pub fn locate() -> Paths needs { std.sys.Env } fails { Refusal } {
         file: std.path.join(config, "exon/keywords.toml"), settings: std.path.join(config, "exon/settings.toml"), servers: std.path.join(config, "exon/servers.toml")
         ssh_config: std.path.join(std.sys.Env.var_non_empty("HOME") ?? "/", ".ssh/config"), bin: std.path.join(data, "exon/bin")
         cases: std.path.join(data, "exon/cases"), current_case: std.path.join(state, "exon/case")
+        history: std.path.join(state, "exon/history")
     }
 }
 

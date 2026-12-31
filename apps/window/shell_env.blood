@@ -4,10 +4,35 @@ namespace exon.window
 /// Bash reads this instead of `~/.bashrc`: the person's own file first, then the hooks that tell
 /// EXON where each prompt starts and which folder it is in. EXON's folders are added last in case
 /// `.bashrc` replaced `PATH`.
+///
+/// With `EXON_HISTORY`, each command is also added to that file once it has ended. One typed after a
+/// space is not, even where Bash keeps it, and neither is what Bash doesn't remember.
 priv const BASHRC: str = r##"[ -r "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+if [ -n "${EXON_HISTORY:-}" ]; then
+    __exon_file=$EXON_HISTORY
+    __exon_last=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null)
+    __exon_dir=$PWD
+    __exon_note() {
+        local st=$? now=${EPOCHREALTIME/[.,]/} line
+        line=$(HISTTIMEFORMAT= builtin history 1 2>/dev/null)
+        if [ -n "${__exon_began:-}" ] && [ "$line" != "$__exon_last" ] && [[ $line =~ ^\ *[0-9]+.\ ([^[:space:]].*)$ ]]; then
+            printf '%s\037%s\037%s\037%s\037%s\036\n' "${__exon_began%??????}" "$st" "$(((now - __exon_began) / 1000))" "$__exon_dir" "${BASH_REMATCH[1]}" >> "$__exon_file"
+        fi 2>/dev/null
+        __exon_last=$line
+        __exon_began=
+        __exon_dir=$PWD
+        return "$st"
+    }
+    PS0="${PS0:-}"'${__exon_file:0:$((__exon_began=${EPOCHREALTIME/[.,]/},0))}'
+    if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+        PROMPT_COMMAND=(__exon_note "${PROMPT_COMMAND[@]}")
+    else
+        PROMPT_COMMAND="__exon_note${PROMPT_COMMAND:+$'\n'$PROMPT_COMMAND}"
+    fi
+fi
 [ -r "$EXON_HOOK" ] && . "$EXON_HOOK"
 case ":$PATH:" in *":$EXON_FOLDERS:"*) ;; *) PATH="$PATH:$EXON_FOLDERS" ;; esac
-unset EXON_HOOK EXON_FOLDERS
+unset EXON_HOOK EXON_FOLDERS EXON_HISTORY
 "##
 
 /// Variables that describe how EXON itself was started. Without this, Claude Code can mistake a new
@@ -22,6 +47,8 @@ pub struct Home {
     pub cache: str
     /// Where the open tabs are remembered.
     pub state: str
+    /// The commands that were run, or empty to keep none.
+    pub history: str
     pub keywords_file: str
     pub settings_file: str
     pub servers_file: str
@@ -41,6 +68,7 @@ pub fn locate_home() -> Home needs { std.sys.Env, std.sys.Process } {
     Home {
         cache: std.path.join(xdg("XDG_CACHE_HOME", dir, ".cache"), "exon")
         state: std.path.join(xdg("XDG_STATE_HOME", dir, ".local/state"), "exon")
+        history: std.path.join(xdg("XDG_STATE_HOME", dir, ".local/state"), "exon/history")
         keywords_file: std.path.join(xdg("XDG_CONFIG_HOME", dir, ".config"), "exon/keywords.toml")
         settings_file: std.path.join(xdg("XDG_CONFIG_HOME", dir, ".config"), "exon/settings.toml")
         servers_file: std.path.join(xdg("XDG_CONFIG_HOME", dir, ".config"), "exon/servers.toml")
@@ -82,6 +110,7 @@ pub fn start_shell(home: Home, cwd: str, size: vt.GridSize, program: [str]) -> u
         std.sys.Fs.write_atomic(hook, std.bytes.of_str(ui.terminal.shell_integration_script(.Bash)).view_of())?
         env.push(("EXON_HOOK", hook))
         env.push(("EXON_FOLDERS", folders))
+        if !home.history.is_empty() { env.push(("EXON_HISTORY", home.history.clone())) }
         args = ["--rcfile", rc, "-i"]
     }
     ui.terminal.LocalSession.spawn_with_env(shell, args.view_of(), cwd, size, env.view_of(), .None, move unset)?

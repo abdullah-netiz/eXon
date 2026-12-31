@@ -5,11 +5,11 @@ pub enum Action {
     Commands, NewTab, ClosePane, NextTab, PreviousTab
     SplitRight, SplitDown, FocusLeft, FocusRight, FocusUp, FocusDown, Zoom, PopOut, Panels
     Copy, Paste, Find, PreviousPrompt, NextPrompt
-    BiggerText, SmallerText, NormalText, AddServer, Ask, Explain, EditServers, EditSettings, EditKeywords, Quit
+    BiggerText, SmallerText, NormalText, AddServer, Ask, Explain, History, EditServers, EditSettings, EditKeywords, Quit
 }
 
 /// Each action with its name in the settings file, its title, and its usual key. In palette order.
-priv const ACTIONS: [(Action, str, str, str); 29] = [
+priv const ACTIONS: [(Action, str, str, str); 30] = [
     (.NewTab, "new_tab", "New tab", "ctrl+shift+t"),
     (.SplitRight, "split_right", "Split right", "ctrl+shift+r"),
     (.SplitDown, "split_down", "Split down", "ctrl+shift+d"),
@@ -31,6 +31,7 @@ priv const ACTIONS: [(Action, str, str, str); 29] = [
     (.BiggerText, "bigger_text", "Bigger text", "ctrl+plus"),
     (.SmallerText, "smaller_text", "Smaller text", "ctrl+minus"),
     (.NormalText, "normal_text", "Normal text size", "ctrl+0"),
+    (.History, "history", "Search your command history", "ctrl+shift+h"),
     (.Ask, "ask", "Ask the assistant", "ctrl+shift+a"),
     (.Explain, "explain", "Explain the last command", "ctrl+shift+e"),
     (.AddServer, "add_server", "Save a new server", ""),

@@ -1,0 +1,124 @@
+/// The commands that were run, from the command line. EXON's panes note them; `~/.bash_history` is only
+/// read.
+namespace exon.cli
+
+priv const USUAL_LIMIT: u64 = 25
+priv const MOST_ASKED: u64 = 140
+priv const OWNER_ONLY: u32 = 384 // 0600
+
+pub fn history(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let paths = locate()?
+    if args.len() > 0 && args[0] == "forget" { return forget_history(paths, args[1..args.len()])? }
+    let a = Args.read(args, ["--here", "--project", "--failed"], ["--limit"])?
+    let limit = if a.value("--limit").is_empty() { USUAL_LIMIT } else { std.num.parse_u64(a.value("--limit")) ?? 0 }
+    if limit == 0 { fail Refusal { message: "--limit takes a number from 1" } }
+    let scope: exon.history.Scope = if a.has("--here") { .Here } else if a.has("--project") { .Project } else if a.has("--failed") { .Failed } else { .Everywhere }
+    let book = history_book(paths)?
+    let place = history_place()
+    let hits = book.search(std.text.join(a.words, " "), scope, place, limit)
+    if hits.is_empty() {
+        say(if book.known.is_empty() { "No commands yet. EXON notes them from its next start on." } else { "Nothing matches ${scope.title()}." })?
+        return 1
+    }
+    let page = exon.page.Page.new()
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/"
+    // The best at the bottom, next to the prompt.
+    let rows: Vec<Vec<exon.page.Span>> = []
+    for i in 0..hits.len() {
+        let h = hits[hits.len() - 1 - i]
+        let folder = book.folder(h.last)
+        rows.push([
+            exon.page.span(.Faint, exon.history.ago(h.last.at, place.now)), exon.page.span(.Faint, exon.page.short(if folder == home { "~" } else if folder.starts_with("$home/") { "~${folder[home.len()..folder.len()]}" } else { folder }, 32))
+            exon.page.span(if exon.history.is_failure(h.last.status) { .Bad } else { .Plain }, book.known[h.known].command.replace("\n", " ; "))
+        ])
+    }
+    page.table(rows)
+    show_page(page)?
+    0
+}
+
+pub fn history_book(paths: Paths) -> exon.history.Book needs { std.sys.Env, std.sys.Fs } fails { Refusal } {
+    let own = exon.history.read(lossy(paths.history)?)
+    let bash = std.sys.Env.var_non_empty("HISTFILE") ?? std.path.join(std.sys.Env.var_non_empty("HOME") ?? "/", ".bash_history")
+    // Another program's file is no reason to fail.
+    exon.history.Book.new(own, exon.history.read_bash(lossy(bash) ?? ""))
+}
+
+/// A file's text whatever its bytes are: a command can hold anything.
+priv fn lossy(path: str) -> str needs { std.sys.Fs } fails { Refusal } {
+    try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of()) } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { "" } else { fail Refusal { message: "can't read $path: ${describe(kind)}" } }
+    }
+}
+
+priv fn history_place() -> exon.history.Place needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let folder = std.sys.Env.var_non_empty("PWD") ?? ""
+    exon.history.Place { folder, project: project_of(folder), now: (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() }
+}
+
+/// The nearest folder above, or this one, that is a Git project.
+pub fn project_of(folder: str) -> str needs { std.sys.Fs } {
+    let at = folder.clone()
+    while at.len() > 1 {
+        if std.sys.Fs.exists(std.path.join(at, ".git")) ?? false { return at }
+        at = std.path.parent(at) ?? ""
+    }
+    ""
+}
+
+/// Takes commands out of EXON's own file.
+priv fn forget_history(paths: Paths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let a = Args.read(args, ["--all", "--yes"], [])?
+    if a.words.is_empty() && !a.has("--all") { fail Refusal { message: "forget what? Give words that stand in the commands, or --all" } }
+    let words = [std.text.ascii_lower_str(w) for w in a.words]
+    let entries = exon.history.read(lossy(paths.history)?)
+    let kept: Vec<exon.history.Entry> = []
+    for e in entries {
+        let lower = std.text.ascii_lower_str(e.command)
+        if !(a.has("--all") || !(words.any { w => !lower.contains(w) })) { kept.push(e.clone()) }
+    }
+    let n = entries.len() - kept.len()
+    if n == 0 {
+        say("EXON has noted no such command.")?
+        return 1
+    }
+    if !a.has("--yes") {
+        if !std.sys.Stdio.is_tty(0) { fail Refusal { message: "this forgets ${exon.page.count(n, "command")}. Add --yes to do it without a question." } }
+        std.sys.Stdio.write_out("Forget ${exon.page.count(n, "command")}? [y/N] ")?
+        let input = Input.new()
+        if (input.line()? ?? "").trim() != "y" { return INTERRUPTED }
+    }
+    replace_private(paths.history, exon.history.render(kept))?
+    say("Forgot ${exon.page.count(n, "command")}. Bash's own ~/.bash_history is as it was.")?
+    0
+}
+
+/// Replaces a file as a whole with one that only this user can read.
+priv fn replace_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let staged = "$path.new"
+    if std.sys.Fs.exists(staged)? { std.sys.Fs.remove(staged)? }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged), .CreateNew, OWNER_ONLY)?
+    let written: Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?) } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    written?
+    std.sys.Fs.rename(staged, path)?
+}
+
+/// What the assistant gets to look through: the likely commands first, then the latest.
+pub fn history_moment(paths: Paths, wanted: str) -> exon.assistant.Moment needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    let book = history_book(paths)?
+    let place = history_place()
+    let lines: Vec<str> = []
+    // Any of the words may be the right one, so each is looked for on its own.
+    let queries = [w.clone() for w in wanted.split(" ") if w.len() > 3]
+    queries.push("")
+    for q in queries {
+        for h in book.search(q, .Everywhere, place, if q.is_empty() { MOST_ASKED } else { 15 }) {
+            let line = book.known[h.known].command.replace("\n", " ; ")
+            if lines.len() < MOST_ASKED && !lines.contains(line) { lines.push(line) }
+        }
+    }
+    exon.assistant.Moment { command: "history", output: std.text.join(lines, "\n"), status: .None, folder: "" }
+}
