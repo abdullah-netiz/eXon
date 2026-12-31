@@ -1,0 +1,23 @@
+# Workspaces with real keys: switching, what goes on in the background, and coming back after a crash.
+import sys,os,time,json,signal,subprocess as S; from xlib import Desk
+B=sys.argv[1]; k=Desk(90,sys.argv[2]); ok=k.ok; o=k.out; H=o+"/home"; [os.makedirs(H+d) for d in ("/shop/src","/shop/.git","/blog")]; exon=os.path.dirname(B)+"/exon"; k.env.update(HOME=H,XDG_RUNTIME_DIR=o+"/run"); os.makedirs(o+"/run",mode=0o700); J=o+"/state/exon/session.json"; W=o+"/config/exon/workspaces.toml"
+cwds=lambda: sorted(os.readlink(f"/proc/{p}/cwd").replace(H,"~") for p in k.shells())
+def cli(*a): return S.run([exon,"workspace",*a],env={**k.env,"PWD":H},cwd=H,capture_output=True,text=True,stdin=S.DEVNULL)
+def palette(t): k.cs("p"); time.sleep(.15); k.text(t); time.sleep(.25)
+def go(name): k.cs("s"); time.sleep(.2); k.text(name); time.sleep(.25); k.key("Return"); time.sleep(.5)
+saved=lambda: json.load(open(J))
+r=cli("add","blog","blog","--about","My blog","--tab",f"echo started >> {o}/started","--tab",""); ok("`exon workspace add` saves one",r.returncode==0 and 'folder = "~/blog"' in open(W).read()); ok("a folder that isn't there is refused",cli("add","x","nowhere").returncode==2)
+k.start(B,"--boot","off","--resume"); k.text("cd ~/shop/src"); k.key("Return"); time.sleep(.4); k.shot("before")
+palette("new workspace"); k.key("Return"); time.sleep(.3); k.shot("name"); k.key("Return"); time.sleep(.8); ok("a new workspace takes its name and folder from the Git project",'[shop]\nfolder = "~/shop"' in open(W).read() and cwds()==["~/shop","~/shop/src"]); ok("and is on screen",k.ready() and k.ask("pwd")==H+"/shop")
+script=o+"/tick.sh"; open(script,"w").write(f"#!/bin/sh\nfor i in $(seq 60); do echo $i > {o}/ticks; sleep .2; done\n"); os.chmod(script,0o755); k.text(script); k.key("Return"); time.sleep(.5)
+go("main"); a=open(o+"/ticks").read(); time.sleep(.8); ok("programs go on in a workspace that isn't on screen",open(o+"/ticks").read()!=a); ok("main is as it was left",k.ready() and k.ask("pwd")==H+"/shop/src"); k.shot("chips")
+go("blog"); ok("a workspace with tabs in its file starts them",k.until(lambda: os.path.exists(o+"/started")) and k.until(lambda: len(k.shells())==4)); time.sleep(.4); k.key("Page_Down","Control_L"); time.sleep(.3); ok("in its folder",k.ready() and k.ask("pwd")==H+"/blog")
+k.click(186,14); time.sleep(.6); k.shot("clicked"); ok("a click on a name at the top goes there",k.ready() and k.ask("pwd")==H+"/shop/src" and len(k.shells())==4); time.sleep(1.2); ok("and the file knows",saved()["workspace"]=="main" and len(saved()["others"])==2)
+go("shop"); k.key("c","Control_L"); time.sleep(.3); k.ready(); k.cs("r"); k.until(lambda: len(k.shells())==5); time.sleep(1.4); s=saved(); ok("every workspace is in the file",s["workspace"]=="shop" and sorted(x["name"] for x in s["others"])==["blog","main"] and len(s["tabs"][0]["nodes"])==3)
+k.ex.send_signal(signal.SIGKILL); k.ex.wait(); os.remove(o+"/started"); time.sleep(.2); k.start(B,"--boot","off","--resume"); k.until(lambda: len(k.shells())==2); time.sleep(.6); ok("after a crash the one on screen is back, and only that",cwds()==["~/shop","~/shop"] and not os.path.exists(o+"/started")); k.shot("resumed")
+go("main"); ok("the others come back when they are opened",k.until(lambda: len(k.shells())==3) and k.ready() and k.ask("pwd")==H+"/shop/src")
+go("shop"); k.ready(); palette("close it and end"); k.shot("closing"); k.key("Return"); time.sleep(.6); ok("closing one ends its programs and goes to main",cwds()==["~/shop/src"] and k.ready()); time.sleep(1.2); ok("it stays in the list","[shop]" in open(W).read() and "shop" not in [x["name"] for x in saved()["others"]])
+go("shop"); k.ready(); k.text("exit"); k.key("Return"); ok("exit in the last pane goes to one that still runs",k.until(lambda: cwds()==["~/shop/src"]) and k.ex.poll() is None and k.ready())
+go("shop"); k.ready(); k.text("sleep 1.2; exit"); k.key("Return"); time.sleep(.2); go("main"); ok("one that ends out of sight is no trouble",k.until(lambda: len(k.shells())==1,5) and k.ready())
+open(W,"a").write('\n[bad]\nfolder = "x"\n'); ok("a mistake in the file is named and the rest works","[bad]" in cli().stderr and "blog" in cli().stdout)
+k.text("exit"); k.key("Return"); ok("exit in the last one closes EXON",k.until(lambda: k.ex.poll()==0)); k.end()
