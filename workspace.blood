@@ -1,0 +1,13 @@
+/// EXON: a Linux terminal emulator with a live system interface.
+/// `apps/*` are programs, `pkg/*` are libraries that hold the logic and never open a window.
+Workspace {
+    members: ["apps/*", "pkg/*"]
+    toolchain: "0.0.25"
+    // `ui.terminal` can also attach to remote terminals over HTTP, which EXON does not use.
+    grants: [
+        Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
