@@ -1,0 +1,173 @@
+/// A keyword, and the file a person's keywords live in.
+///
+/// ```toml
+/// [byakugan]
+/// about = "See through a target"
+/// steps = ["dig +short {target}", "nmap -sV {target}"]
+/// confirm = true
+/// ```
+///
+/// One bad keyword never takes the others down: `parse` returns the good ones and says what is
+/// wrong with the rest.
+namespace exon.keywords
+
+pub struct Step {
+    /// The command as written, for display.
+    pub text: str
+    /// The same command for `bash -c`, reading its values from positional parameters.
+    pub script: str
+}
+
+/// How a keyword's steps are run.
+@derive(Copy, Eq, Show)
+pub struct Rules {
+    /// Ask before running.
+    pub confirm: bool = false
+    /// Run the remaining steps after one fails.
+    pub keep_going: bool = false
+}
+
+pub struct Keyword {
+    pub name: str
+    pub about: str
+    pub steps: Vec<Step>
+    pub params: Vec<Param>
+    pub rules: Rules
+}
+
+/// Something wrong in the file. `name` is empty when the file itself can't be read as TOML.
+@derive(Eq, Show)
+pub struct Problem {
+    pub name: str
+    pub message: str
+}
+
+pub struct Book {
+    pub keywords: Vec<Keyword>
+    pub problems: Vec<Problem>
+}
+
+/// Words the shell or EXON already owns. A keyword with one of these names would never run.
+priv const RESERVED: [str; 38] = [
+    "alias", "bg", "break", "case", "cd", "command", "continue", "do", "done", "echo", "elif",
+    "else", "esac", "eval", "exec", "exit", "exon", "export", "false", "fg", "fi", "for",
+    "function", "history", "if", "in", "jobs", "kill", "read", "return", "set", "source", "test",
+    "then", "true", "type", "unset", "while",
+]
+priv const MAX_KEYWORD_NAME: u64 = 32
+
+/// Checks a keyword name, answering what is wrong with it.
+pub fn name_problem(name: str) -> Option<str> {
+    if name.is_empty() || name.len() > MAX_KEYWORD_NAME { return .Some("a name needs 1 to 32 characters") }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let ok = is_name_byte(c, i == 0) || (c == '-' && i > 0)
+        if !ok { return .Some("a name uses a-z, 0-9, - and _, and starts with a letter") }
+    }
+    for word in RESERVED {
+        if word == name { return .Some("the shell already uses this word") }
+    }
+    .None
+}
+
+pub fn Keyword.usage(k: Keyword) -> str {
+    let params = usage(k.params)
+    if params.is_empty() { k.name.clone() } else { "${k.name} $params" }
+}
+
+/// Builds a keyword from the commands a person typed.
+pub fn Keyword.new(name: str, about: str, commands: [str], rules: Rules) -> Keyword fails { TemplateError } {
+    if name_problem(name) is .Some(message) { fail TemplateError { message } }
+    let steps: Vec<Step> = []
+    let params: Vec<Param> = []
+    for command in commands {
+        let text = command.trim()
+        if text.is_empty() { continue }
+        let script = compile_step(text, mut params)?
+        steps.push(Step { text, script })
+    }
+    if steps.is_empty() { fail TemplateError { message: "it needs at least one command" } }
+    Keyword { name: name.clone(), about: about.clone(), steps, params, rules }
+}
+
+pub fn Book.find(b: Book, name: str) -> Option<Keyword> {
+    for k in b.keywords {
+        if k.name == name { return .Some(k.clone()) }
+    }
+    .None
+}
+
+pub fn parse(text: str) -> Book {
+    let book = Book { keywords: [], problems: [] }
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => {
+            book.problems.push(Problem { name: "", message: "line $line: $msg" })
+            return book
+        }
+    }
+    if doc is .Table(entries) {
+        for entry in entries {
+            try { book.keywords.push(read_keyword(entry.key, entry.value)?) } catch {
+                TemplateError { message } => book.problems.push(Problem { name: entry.key.clone(), message })
+            }
+        }
+    }
+    book
+}
+
+/// Adds or replaces one keyword, leaving every other line and comment as it was.
+pub fn upsert(text: str, k: Keyword) -> str fails { toml.EditError } {
+    let base = remove(text, k.name)?
+    let out = base.trim()
+    if !out.is_empty() { out.push("\n\n") }
+    out.push(render(k))
+    out
+}
+
+pub fn remove(text: str, name: str) -> str fails { toml.EditError } {
+    toml.delete_path_with(text, name, true, toml.Spec.V1_1)?
+}
+
+/// One keyword as the file spells it.
+pub fn render(k: Keyword) -> str {
+    let out = "[${k.name}]\n"
+    if !k.about.is_empty() { out.push("about = ${toml.format_toml_string(k.about)}\n") }
+    if k.rules.confirm { out.push("confirm = true\n") }
+    if k.rules.keep_going { out.push("keep_going = true\n") }
+    out.push("steps = [\n")
+    for step in k.steps { out.push("    ${toml.format_toml_string(step.text)},\n") }
+    out.push("]\n")
+    out
+}
+
+priv fn read_keyword(name: str, value: toml.Value) -> Keyword fails { TemplateError } {
+    let .Table(fields) = value else { fail TemplateError { message: "expected a [$name] section" } }
+    let about = ""
+    let rules = Rules {}
+    let commands: Vec<str> = []
+    for field in fields {
+        match field.key {
+            "about" => about = value.get_str("about") ?? wrong("about", "text")?
+            "confirm" => rules.confirm = value.get_bool("confirm") ?? wrong_flag("confirm")?
+            "keep_going" => rules.keep_going = value.get_bool("keep_going") ?? wrong_flag("keep_going")?
+            "steps" => {
+                let .Array(items) = field.value else { fail TemplateError { message: "`steps` must be a list of commands" } }
+                for item in items {
+                    let .Str(command) = item else { fail TemplateError { message: "every step must be text in quotes" } }
+                    commands.push(command.clone())
+                }
+            }
+            // A misspelled setting that is quietly ignored could drop a `confirm`.
+            _ => fail TemplateError { message: "unknown setting `${field.key}`" }
+        }
+    }
+    Keyword.new(name, about, commands.view_of(), rules)?
+}
+
+priv fn wrong(field: str, want: str) -> str fails { TemplateError } {
+    fail TemplateError { message: "`$field` must be $want" }
+}
+
+priv fn wrong_flag(field: str) -> bool fails { TemplateError } {
+    fail TemplateError { message: "`$field` must be true or false" }
+}

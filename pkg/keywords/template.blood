@@ -1,0 +1,145 @@
+/// Placeholders in a step: `{target}`, `{lines=50}` with a default, and `{message...}` for
+/// everything left on the line.
+///
+/// A step is a Bash command. Values are never pasted into its text: each placeholder becomes a
+/// quoted positional parameter (`"${1}"`) and the value travels as a separate argument, so
+/// `; rm -rf ~` typed as a target stays a strange target. Inside single quotes everything is
+/// literal, as in the shell, which leaves `awk '{print $1}'` alone.
+namespace exon.keywords
+
+@derive(Eq, Show)
+pub struct Param {
+    pub name: str
+    pub fallback: Option<str> = .None
+    /// Takes every remaining word, joined with spaces.
+    pub rest: bool = false
+}
+
+@derive(Eq, Show)
+pub struct TemplateError { pub message: str }
+
+@derive(Copy, Eq)
+priv enum Quote { Plain, Single, Double, Ansi }
+
+priv const MAX_NAME: u64 = 24
+
+/// Rewrites one step for `bash -c`, adding the placeholders it meets to `params`.
+pub fn compile_step(step: str, mut params: Vec<Param>) -> str fails { TemplateError } {
+    let out = ""
+    let quote: Quote = .Plain
+    let kept: u64 = 0
+    let i: u64 = 0
+    while i < step.len() {
+        let c = step.byte(i)
+        if c == '\\' && !(quote is .Single) {
+            i = std.num.min(i + 2, step.len())
+            continue
+        }
+        if c == '\'' && !(quote is .Double) {
+            quote = if quote is .Plain { if follows(step, i, '$') { .Ansi } else { .Single } } else { .Plain }
+        } else if c == '"' && (quote is .Plain | .Double) {
+            quote = if quote is .Plain { .Double } else { .Plain }
+        } else if c == '{' && (quote is .Plain | .Double) && !follows(step, i, '$') && !follows(step, i, '%') {
+            if placeholder_at(step, i) is .Some((param, end)) {
+                let slot = declare(mut params, param)?
+                out.push(step[kept..i])
+                out.push(if quote is .Double { "$${${slot}}" } else { "\"$${${slot}}\"" })
+                kept = end
+                i = end
+                continue
+            }
+        }
+        i += 1
+    }
+    if !(quote is .Plain) { fail TemplateError { message: "a quote is never closed in: $step" } }
+    out.push(step[kept..step.len()])
+    out
+}
+
+/// Matches the words typed after a keyword to its parameters.
+pub fn bind(params: Vec<Param>, words: [str]) -> Vec<str> fails { TemplateError } {
+    let values: Vec<str> = []
+    let at: u64 = 0
+    for p in params {
+        if at < words.len() {
+            let value = words[at].clone()
+            at += 1
+            while p.rest && at < words.len() {
+                value.push(" ")
+                value.push(words[at])
+                at += 1
+            }
+            // A value such as `-oN/etc/passwd` would reach the program as one of its options.
+            if value.starts_with("-") {
+                fail TemplateError { message: "`$value` starts with a dash, so the command would read it as an option" }
+            }
+            values.push(value)
+        } else if p.fallback is .Some(v) {
+            values.push(v.clone())
+        } else {
+            fail TemplateError { message: "missing <${p.name}>" }
+        }
+    }
+    if at < words.len() { fail TemplateError { message: "unexpected extra word `${words[at]}`" } }
+    values
+}
+
+/// How to call something with these parameters: `<target> [lines=50] <message...>`.
+pub fn usage(params: Vec<Param>) -> str {
+    let out = ""
+    for p in params {
+        if !out.is_empty() { out.push(" ") }
+        if p.fallback is .Some(v) {
+            out.push("[${p.name}=$v]")
+        } else {
+            out.push(if p.rest { "<${p.name}...>" } else { "<${p.name}>" })
+        }
+    }
+    out
+}
+
+priv fn follows(s: str, i: u64, c: u8) -> bool { i > 0 && s.byte(i - 1) == c }
+
+/// Reads a placeholder whose `{` is at `open`, giving it and the index after its `}`. Anything
+/// that is not one (`{a,b}`, `{1..5}`, `{ cmd; }`) belongs to the shell.
+priv fn placeholder_at(step: str, open: u64) -> Option<(Param, u64)> {
+    let i = open + 1
+    while i < step.len() && is_name_byte(step.byte(i), i == open + 1) { i += 1 }
+    if i == open + 1 || i - open - 1 > MAX_NAME || i >= step.len() { return .None }
+    let name = step[open + 1..i].clone()
+    if step.byte(i) == '}' { return .Some((Param { name }, i + 1)) }
+    if step[i..step.len()].starts_with("...}") { return .Some((Param { name, rest: true }, i + 4)) }
+    if step.byte(i) != '=' { return .None }
+    let start = i + 1
+    i = start
+    while i < step.len() && step.byte(i) != '}' { i += 1 }
+    if i >= step.len() { return .None }
+    .Some((Param { name, fallback: .Some(step[start..i].clone()) }, i + 1))
+}
+
+priv fn is_name_byte(c: u8, first: bool) -> bool {
+    (c >= 'a' && c <= 'z') || (!first && (c == '_' || (c >= '0' && c <= '9')))
+}
+
+/// Finds or adds a parameter and gives its position, counting from 1. A bare `{name}` refers back
+/// to an earlier placeholder of that name, whatever form the earlier one had.
+priv fn declare(mut params: Vec<Param>, param: Param) -> u64 fails { TemplateError } {
+    for i in 0..params.len() {
+        if params[i].name == param.name {
+            let bare = param.fallback is .None && !param.rest
+            if !bare && params[i] != param {
+                fail TemplateError { message: "{${param.name}} is written two different ways" }
+            }
+            return i + 1
+        }
+    }
+    if params.len() > 0 {
+        let last = params[params.len() - 1].clone()
+        if last.rest { fail TemplateError { message: "{${last.name}...} takes the rest of the line, so {${param.name}} can't follow it" } }
+        if last.fallback is .Some(_) && param.fallback is .None {
+            fail TemplateError { message: "{${param.name}} is required, so it must come before the optional {${last.name}}" }
+        }
+    }
+    params.push(param.clone())
+    params.len()
+}
