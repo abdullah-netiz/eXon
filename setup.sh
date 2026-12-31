@@ -88,7 +88,8 @@ else
 fi
 
 say "2 of 4  Graphics library (wgpu-native $wgpu_version)"
-if [ -e /usr/local/lib/libwgpu_native.so ] && [ -e /usr/local/include/webgpu/wgpu.h ]; then
+lib=/usr/local/lib/libwgpu_native
+if [ -e /usr/local/include/webgpu/wgpu.h ] && { [ -e $lib.a ] || [ -e $lib.so ]; }; then
     echo "Already there."
 else
     # Blood only builds against headers in system folders, so this can't go into your home folder.
@@ -96,7 +97,8 @@ else
     unzip -q "$work/wgpu.zip" -d "$work/wgpu"
     agree "Copy it into /usr/local with sudo?" || stop "EXON can't be built without it."
     as_root install -D -m 644 -t /usr/local/include/webgpu "$work/wgpu/include/webgpu/webgpu.h" "$work/wgpu/include/webgpu/wgpu.h"
-    as_root install -D -m 755 -t /usr/local/lib "$work/wgpu/lib/libwgpu_native.so"
+    # The static one, so that EXON holds it and runs on computers that don't have it.
+    as_root install -D -m 644 -t /usr/local/lib "$work/wgpu/lib/libwgpu_native.a"
 fi
 
 say "3 of 4  Blood $blood_version, the language EXON is written in"
@@ -118,9 +120,3 @@ fi
 
 say "4 of 4  Building EXON. This takes a few minutes."
 tools/install.sh
-
-case ":$PATH:" in
-    *":$HOME/.local/bin:"*) ;;
-    *) printf '\nLog out and in once, so that the command `exon` is found outside EXON too.\n' ;;
-esac
-say "Done. Open EXON from your apps. To have it open by itself at login: ~/.local/bin/exon autostart on"
