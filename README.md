@@ -1,7 +1,7 @@
 # EXON
 
-**A cyberpunk terminal for Linux.** Real tabs, split panes and a live view of your machine around them, plus your own
-command words, saved SSH servers, and research tools that stick to what you're allowed to test.
+**A cyberpunk terminal for Linux.** Real tabs, split panes and a live view of your machine around them, plus an assistant
+that explains errors, your own command words, saved SSH servers, and research tools that stick to what you're allowed to test.
 
 ![EXON with three terminals in the middle and live panels on both sides](docs/images/main.png)
 
@@ -30,8 +30,8 @@ exon autostart on
 
 | | |
 |---|---|
-| ![The EXON logo appearing out of broken characters](docs/images/startup.png) **It starts with a glitch** you can see and hear. Any key skips it, and the palette sets its volume. | ![The command palette with research commands](docs/images/palette.png) **One palette for everything.** Press Ctrl+Shift+P, type a few letters, press Enter. |
-| ![A website's headers with remarks, in magenta](docs/images/magenta.png) **Results you can read.** EXON runs the usual tools and tells you what is worth a look. | ![A research case with its runs and a finding, in cyan](docs/images/cyan.png) **Your colors.** Six themes, your own accent, and sliders for scanlines and glow. |
+| ![An error on the left, and the assistant explaining it on the right](docs/images/assistant.png) **An assistant that asks first.** Ctrl+Shift+E explains the last command. Pick a suggestion and it waits at your prompt. | ![The command palette with research commands](docs/images/palette.png) **One palette for everything.** Press Ctrl+Shift+P, type a few letters, press Enter. |
+| ![The EXON logo appearing out of broken characters](docs/images/startup.png) **It starts with a glitch** you can see and hear. Any key skips it, and the palette sets its volume. | ![A research case with its runs and a finding, in cyan](docs/images/cyan.png) **Your colors.** Six themes, your own accent, and sliders for scanlines and glow. |
 
 The pictures show EXON at work on a small made-up network. Every number on the panels is a real reading, never decoration.
 
@@ -48,6 +48,9 @@ gear5 example.com
 
 `exon key starter` adds a ready-made set with names from anime. `scouter` reads your machine's power level.
 
+**Ask when something goes wrong.** Press **Ctrl+Shift+E** and the assistant explains the last command. It uses the
+[Claude Code](https://claude.com/claude-code) that is on your computer, or another program that you choose.
+
 **Save a server,** then connect to it from the palette or with a click:
 
 ```sh
@@ -61,6 +64,8 @@ exon server add web01 me@10.0.0.5
 | Keys | What they do |
 |---|---|
 | **Ctrl+Shift+P** | Command palette |
+| **Ctrl+Shift+E** | Explain the last command |
+| Ctrl+Shift+A | Ask the assistant anything |
 | Ctrl+Shift+T / W | New tab / close this pane |
 | Ctrl+Shift+R / D | Split right / down |
 | Alt+arrow | Go to the pane on that side |
@@ -80,6 +85,8 @@ what you may test and until when:
 ```sh
 exon case new shop --allow '*.shop.example' --allow 10.0.0.0/24 --exclude 10.0.0.1 --until 30d
 ```
+
+![A website's headers with remarks about what is worth a look](docs/images/magenta.png)
 
 | Command | What it tells you |
 |---|---|
@@ -102,6 +109,8 @@ The limits apply to EXON's modules and to keywords you mark with `--scan`. Comma
   (measured on a 2018 laptop chip, a Ryzen 3 2200U). Memory is about 55 MB.
 - **It keeps your place.** After a restart your tabs, splits and folders are back. What programs printed is never saved.
 - **Your secrets stay yours.** Connections are your system's own `ssh`. EXON never stores a password.
+- **The assistant only talks.** It can't read your files or run anything. You see what is sent before it goes, with passwords
+  and keys masked, and a command it suggests runs only when you say so.
 - **Mistakes don't lock you out.** If a settings file has an error, EXON names it in the bottom bar and uses the rest.
 
 The **[guide](docs/guide.md)** covers settings, servers, keywords and research in full, and `exon help` is always there.

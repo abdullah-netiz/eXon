@@ -5,6 +5,7 @@ The [README](../README.md) gets you started. This is the rest.
 - [Windows and panes](#windows-and-panes)
 - [Settings](#settings)
 - [Keywords](#keywords)
+- [The assistant](#the-assistant)
 - [Servers](#servers)
 - [Research](#research)
 - [Where things are kept](#where-things-are-kept)
@@ -50,6 +51,39 @@ the keyword then only runs on what your open case allows, and each run is writte
 
 What you type after a keyword is passed on as a plain value and never run as code. A keyword can't take the place of an
 installed program. `exon key` lists yours, and `exon key edit` opens the file.
+
+## The assistant
+
+| | |
+|---|---|
+| Ctrl+Shift+E | explain the last command: what it printed and how it ended |
+| Ctrl+Shift+A | ask anything; nothing from your terminal is sent along |
+| `exon ask how do I find big files` | the same, in any terminal |
+| `make 2>&1 \| exon ask why` | ask about what a program prints |
+
+It opens beside your terminal. Type a number to put that command at your prompt, where you can change it and press Enter
+yourself. Type anything else to ask more, or press Enter to leave.
+
+**What is sent.** Your question, the name of your system and shell, and with Ctrl+Shift+E or a pipe also the command, its folder
+and its output, shortened to the first 20 and last 140 lines. EXON says so before it sends anything of that, and `v` shows every
+word. Passwords, keys and tokens that it recognizes are replaced by `[hidden]`; it can't recognize all of them, so have a look.
+When a research case is open, it reminds you that results may be confidential.
+
+**What it can do.** Talk. It is started without any tools, in an empty folder, so it can't read your files, change them or run
+anything, and it keeps no record of the conversation. What a program printed is marked as something to explain and not to obey,
+and commands that delete or overwrite are pointed out in red. It can still be wrong: read a command before you run it.
+
+**Who answers.** Claude Code, as you are signed in there, so questions count towards your plan. `exon settings` can change that:
+
+```toml
+[assistant]
+provider = "claude-code"                   # or "command", or "off"
+model = "sonnet"                           # leave it out for Claude Code's own choice
+
+# Any program that reads a question from its input and prints an answer, for example one that runs here:
+provider = "command"
+command = ["ollama", "run", "llama3.2"]
+```
 
 ## Servers
 
@@ -155,8 +189,10 @@ tools/install.sh                 # builds, then installs into ~/.local
 
 | Folder | Holds |
 |---|---|
-| `apps/cli` | `exon`, the command line: keywords, servers, cases and the research modules |
+| `apps/cli` | `exon`, the command line: the assistant, keywords, servers, cases and the research modules |
 | `apps/window` | `exon-window`, the terminal window |
+| `pkg/assistant` | what is asked, what is masked, and how an answer is read |
+| `pkg/page` | text and tables for the terminal |
 | `pkg/research` | what a case allows, and how each tool's answer is read |
 | `pkg/layout` | how split panes share a tab |
 | `pkg/commands` | every action, its key, and the palette's search |
