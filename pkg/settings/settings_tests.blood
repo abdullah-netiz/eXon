@@ -43,9 +43,9 @@ zoom = ""
     let got = s.settings
     assert got.startup is .Off && got.colors.theme == "cyan" && got.colors.accent == .Some(exon.theme.Rgb.hex(0x102030))
     assert got.colors.tuning.saturation == 0.5 && got.font_size == 15.0 && !got.cursor_blink && got.scrollback == 500 && !got.show_panels
-    assert got.effects == Effects { scanlines: 0.0, glow: 0.25 }
+    assert got.effects == Effects { scanlines: 0.0, glow: 0.25, sound: 0.5 }
     // Moving a panel to one side takes it off the other.
-    assert got.docks == Docks { left: [.Network], right: [.Servers, .Keywords] }
+    assert got.docks == Docks { left: [.Network], right: [.Research, .Servers, .Keywords] }
     assert got.keys.chord_of(.Zoom) is .None && got.keys.find(exon.commands.Chord.parse("ctrl+shift+e")?) == .Some(.SplitRight)
 }
 
@@ -82,21 +82,21 @@ test "every change can be read back" {
     for start in ["", template()] {
         let text = change(start, .Tuning { tuning })?
         text = change(text, .FontSize { size: 13.5 })?
-        text = change(text, .Effects { effects: Effects { scanlines: 0.0, glow: 0.85 } })?
+        text = change(text, .Effects { effects: Effects { scanlines: 0.0, glow: 0.85, sound: 0.2 } })?
         text = change(text, .Docks { docks: docks.clone() })?
         text = change(text, .Key { action: .Zoom, chord: .Some(e) })?
         text = change(text, .Key { action: .PopOut, chord: .None })?
         text = change(text, .Key { action: .BiggerText, chord: .None })?
         let got = read(text)
         assert got.problems.is_empty()
-        assert got.settings.colors.tuning == tuning && got.settings.font_size == 13.5 && got.settings.effects == Effects { scanlines: 0.0, glow: 0.85 } && got.settings.docks == docks
+        assert got.settings.colors.tuning == tuning && got.settings.font_size == 13.5 && got.settings.effects == Effects { scanlines: 0.0, glow: 0.85, sound: 0.2 } && got.settings.docks == docks
         assert got.settings.keys.find(e) == .Some(.Zoom) && got.settings.keys.chord_of(.PopOut) is .None
     }
 }
 
 test "panels move between docks without doubling" {
     let d = Docks.usual().with(.Network, true)
-    assert d.left.len() == 6 && d.right == [.Servers, .Keywords]
+    assert d.left.len() == 6 && d.right == [.Research, .Servers, .Keywords]
     assert d.with(.Network, true) == d
     assert !d.without(.Network).shows(.Network) && d.shows(.Network)
 }
@@ -104,4 +104,12 @@ test "panels move between docks without doubling" {
 test "numbers are short and exact" {
     assert number(12.5) == "12.5" && number(1.0) == "1" && number(0.0) == "0" && number(-0.12) == "-0.12" && number(0.35) == "0.35"
     assert number(-0.001) == "0" && number(100.0) == "100"
+}
+
+test "the assistant can be another program, or nobody" {
+    let s = read("[assistant]\nprovider = \"command\"\ncommand = [\"ollama\", \"run\", \"x\"]\nmodel = \"m\"\n")
+    assert s.problems.is_empty() && s.settings.assistant == Assistant { provider: .Command, model: "m", command: ["ollama", "run", "x"] }
+    assert read("[assistant]\nprovider = \"off\"\n").settings.assistant.provider is .Off
+    assert read("[assistant]\nprovider = \"hal\"\n").problems == ["assistant.provider: use claude-code, command or off"]
+    assert read(template()).settings.assistant == Settings.usual().assistant
 }

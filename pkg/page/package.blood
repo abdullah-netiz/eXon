@@ -1,0 +1,9 @@
+/// `exon.page`: text and tables for the terminal. Pure.
+Package {
+    name: "exon.page"
+    caps: []
+    batches: [
+        Batch { name: "exon.page", include: ["pkg/page/*.blood"], exclude: ["pkg/page/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/page/*_tests.blood"] }
+    ]
+}

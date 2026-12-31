@@ -1,0 +1,231 @@
+namespace exon.research
+
+
+priv fn says(o: Outcome, words: str) -> bool { o.notes.any { n => n.text.contains(words) } }
+priv fn worst(o: Outcome) -> str {
+    let most: Severity = .Info
+    for n in o.notes { if n.severity.rank() > most.rank() { most = n.severity } }
+    most.name()
+}
+
+priv const DIG: str = """
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 58203
+;; ANSWER SECTION:
+example.com.		12s	IN	A	192.0.2.7
+example.com.		12s	IN	A	10.1.2.3
+
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 47206
+example.com.		20s	IN	MX	10 mail.example.com.
+example.com.		5m	IN	TXT	"v=spf1 include:_spf.example.com " "?all"
+example.com.		1h	IN	SOA	ns1.example.com. root.example.com. 1 2 3 4 5
+example.com.		1h	IN	NS	ns1.example.com.
+"""
+
+test "DNS answers become records and remarks" {
+    let a = read_dig(DIG)
+    assert a.records.len() == 6 && a.outcomes == ["NOERROR", "NOERROR"]
+    assert a.records[2] == Record { name: "example.com", ttl: "20s", kind: "MX", value: "10 mail.example.com." }
+    let o = a.outcome(Target.parse("example.com")?)
+    assert o.summary == "6 records"
+    assert says(o, "10.1.2.3") && says(o, "?all") && says(o, "No DMARC") && says(o, "No CAA") && says(o, "DNSSEC") && says(o, "one name server")
+    assert !says(o, "No SPF")
+}
+
+test "a name that points nowhere stands out" {
+    let a = read_dig(";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\nshop.example.com.\t5m\tIN\tCNAME\tgone.host.example.\n")
+    let o = a.outcome(Target.parse("shop.example.com")?)
+    assert worst(o) == "high" && says(o, "points to gone.host.example, which does not exist")
+    assert read_dig(";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1\n").outcome(Target.parse("x.example.com")?).summary == "the name does not exist"
+    assert read_dig(";; no servers could be reached\n").outcome(Target.parse("example.com")?).summary == "the DNS server did not answer"
+    // A domain that takes no mail and says so needs no SPF remark.
+    assert !says(read_dig(";; status: NOERROR,\nexample.com. 5m IN MX 0 .\n").outcome(Target.parse("example.com")?), "No SPF")
+}
+
+test "dig is asked about the name and nothing else" {
+    let args = dns_args(Target.parse("example.com")?)
+    assert args.contains("example.com") && args.contains("_dmarc.example.com")
+    assert dns_args(Target.parse("192.0.2.7")?).slice(6, 8) == ["-x", "192.0.2.7"]
+}
+
+priv const REPLY: str = "HTTP/1.1 103 Early Hints\nlink: x\n\nHTTP/2 200 \r\nServer: nginx/1.25.3\r\ncontent-type: text/html\r\nset-cookie: sid=topsecret; Path=/; Secure\r\nx-odd: a\x1b]0;owned\x07b\r\n\r\n\n{\"errormsg\":null,\"response_code\":200,\"time_total\":0.1234,\"remote_ip\":\"192.0.2.7\",\"certs\":\"Subject:C = US, CN = example.com\\nIssuer:O = Some CA, CN = CA 3\\nX509v3 Subject Alternative Name:DNS:example.com, DNS:*.example.com\\nSignature Algorithm:ecdsa-with-SHA256\\nExpire date:Feb  2 23:53:08 2027 GMT\\nSubject:CN = CA 3\\nExpire date:May 27 19:49:44 2035 GMT\\n\"}\n"
+
+test "a website's answer is read and its cookies stay secret" {
+    let r = read_reply(Url.parse("https://example.com/")?, REPLY)?
+    assert r.status == 200 && r.ms == 123 && r.ip == "192.0.2.7" && r.headers.len() == 4 && r.version == "HTTP/2"
+    assert r.certificate == .Some(Certificate { subject: "C = US, CN = example.com", issuer: "O = Some CA, CN = CA 3", names: "example.com, *.example.com", signature: "ecdsa-with-SHA256", until: .Some(day("2027-02-02")) })
+    let o = web_outcome([r.clone()], "", day("2027-01-25"))
+    let page = o.page.text()
+    assert !page.contains("topsecret") && page.contains("sid=(hidden)") && !page.contains("\x1b")
+    assert says(o, "runs out on 2027-02-02") && says(o, "Strict-Transport-Security") && says(o, "Content-Security-Policy") && says(o, "nginx/1.25.3")
+    assert says(o, "cookie sid is set without HttpOnly, SameSite")
+    for n in o.notes { assert !n.text.contains("topsecret") }
+    assert worst(web_outcome([r], "", day("2027-03-01"))) == "high"
+}
+
+test "a failed request says why in curl's words" {
+    let why = try { read_reply(Url.parse("example.com")?, "\n{\"errormsg\":\"Failed to connect\",\"response_code\":0}")?.version } catch { Refused { message } => message }
+    assert why == "Failed to connect"
+    for bad in ["", "\n", "HTTP/1.1 200 OK\n", "{\"response_code\":"] {
+        let ok = try { let _ = read_reply(Url.parse("example.com")?, bad)?; true } catch { Refused { .. } => false }
+        assert !ok
+    }
+}
+
+test "curl keeps to the checked address and ignores the person's own options" {
+    let args = curl_args(Url.parse("https://example.com:8443/a")?, Net.parse("2001:db8::1"), false)
+    assert args[0] == "-q" && args.contains("example.com:8443:[2001:db8::1]")
+    assert args.slice(args.len() - 2, args.len()) == ["--", "https://example.com:8443/a"]
+}
+
+priv const XML: str = """
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<nmaprun scanner="nmap" start="1798724868" version="7.92">
+<hosthint><status state="up"/><address addr="192.0.2.99" addrtype="ipv4"/></hosthint>
+<taskprogress task="Service scan" time="1798724874" percent="41.70"/>
+<host starttime="1"><status state="up" reason="conn-refused"/><address addr="192.0.2.7" addrtype="ipv4"/>
+<hostnames><hostname name="web01.example.com" type="PTR"/></hostnames>
+<ports><port protocol="tcp" portid="22"><state state="closed" reason="conn-refused"/><service name="ssh"/></port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack"/><service name="http" tunnel="ssl" product="nginx &amp; co" version="1.25"/></port>
+<port protocol="tcp" portid="6379"><state state="open" reason="syn-ack"/><service name="redis"/></port>
+</ports></host>
+<host><status state="down"/><address addr="192.0.2.8" addrtype="ipv4"/></host>
+<runstats><finished time="1" exit="success"/></runstats></nmaprun>
+"""
+
+test "a port scan is read and compared with the last one" {
+    let s = read_nmap(XML)
+    assert s.finished && s.hosts.len() == 1 && s.hosts[0].name == "web01.example.com"
+    assert s.hosts[0].ports[1] == Port { number: 443, protocol: "tcp", state: "open", service: "http over TLS", product: "nginx & co 1.25" }
+    let o = s.ports_outcome(.None)
+    assert o.summary == "2 open ports" && worst(o) == "high" && says(o, "Redis")
+    let old = read_nmap(XML.replace("6379", "8080"))
+    let page = s.ports_outcome(.Some(old)).page.text()
+    assert page.contains("+ 192.0.2.7 6379/tcp is open now") && page.contains("- 192.0.2.7 8080/tcp was open")
+    assert !s.ports_outcome(.Some(read_nmap(XML))).page.text().contains("last scan")
+}
+
+test "a scan that was stopped keeps what it had" {
+    let cut = read_nmap(XML[0..(XML.find("<host><status state=\"down\"") ?? 0) + 9].clone())
+    assert !cut.finished && cut.hosts.len() == 1 && cut.ports_outcome(.None).summary == "2 open ports, stopped early"
+    assert read_nmap("").hosts.is_empty() && read_nmap("not xml <").hosts.is_empty()
+    assert read_progress(XML) == .Some(("Service scan", "41%")) && read_progress("<taskprogress task=\"x\"") is .None
+}
+
+test "ports are numbers and nothing else" {
+    assert read_ports("22,80,8000-8100")? == "22,80,8000-8100"
+    for bad in ["", "0", "70000", "80-", "90-80", "1-2-3", "http*", "80 -oN/x", "22;id"] {
+        let ok = try { let _ = read_ports(bad)?; true } catch { Refused { .. } => false }
+        assert !ok
+    }
+    let args = port_args(net("192.0.2.0/24"), "", [net("192.0.2.1")], true)
+    assert args.contains("--exclude") && args.contains("192.0.2.1") && args[args.len() - 1] == "192.0.2.0/24"
+}
+
+test "silent devices are found through the neighbour list" {
+    let near = "[{\"dst\":\"192.0.2.7\",\"dev\":\"eth0\",\"lladdr\":\"00:00:0c:11:22:33\",\"state\":[\"REACHABLE\"]},{\"dst\":\"192.0.2.10\",\"dev\":\"eth0\",\"lladdr\":\"3e:00:00:00:00:01\",\"state\":[\"STALE\"]},{\"dst\":\"192.0.2.11\",\"dev\":\"eth0\",\"state\":[\"FAILED\"]},{\"dst\":\"192.0.2.1\",\"lladdr\":\"00:00:0c:00:00:01\"},{\"dst\":\"198.51.100.1\",\"lladdr\":\"00:00:0c:00:00:02\"}]"
+    let list = read_neighbours(near, net("192.0.2.0/24"), [net("192.0.2.1")], "# list\n00000C Cisco Systems\n00000D Fibronics\n")
+    assert [n.address.clone() for n in list] == ["192.0.2.7", "192.0.2.10"]
+    assert list[0].maker == "Cisco Systems" && list[1].maker == "(private address)"
+    let o = read_nmap(XML).devices_outcome(list)
+    assert o.summary == "2 devices" && o.page.text().contains("Cisco Systems")
+    assert read_neighbours("oops", net("192.0.2.0/24"), [], "").is_empty()
+}
+
+priv const PACKETS: str = """
+1798724968.590097 lo    In  IP 192.0.2.5.60838 > 192.0.2.7.80: Flags [S], seq 64962106, win 65495, options [mss 65495], length 0
+1798724968.590120 lo    In  IP 192.0.2.7.80 > 192.0.2.5.60838: Flags [P.], seq 1:157, ack 79, win 64, length 156: HTTP: HTTP/1.0 200 OK
+1798724968.639692 IP 192.0.2.5.59518 > 192.0.2.53.53: 28778+ [1au] A? example.com. (52)
+1798724971.657144 IP6 2001:db8::5 > 2001:db8::7: ICMP6, echo request, id 11673, seq 1, length 64
+1798724971.657166 ARP, Request who-has 192.0.2.1 tell 192.0.2.5, length 28
+"""
+
+test "packets are grouped into conversations" {
+    let o = packets_outcome(PACKETS)
+    let page = o.page.text()
+    assert o.summary == "5 packets in 3 conversations over 3 s"
+    assert page.contains("80/tcp") && page.contains("2 packets") && page.contains("156 bytes") && page.contains("53/udp") && page.contains("icmp")
+    assert page.contains("example.com") && says(o, "192.0.2.7 on port 80: HTTP")
+    assert packets_outcome("").summary == "no packets"
+    assert packet_filter([net("192.0.2.7"), net("198.51.100.0/24")], [net("198.51.100.1")]) == "(host 192.0.2.7 or net 198.51.100.0/24) and not (host 198.51.100.1)"
+}
+
+test "fingerprints are compared with what was expected" {
+    let f = Facts { path: "invoice.pdf", size: 9_000, kind: "ELF 64-bit LSB executable", sha256: "aa".repeat(32), sha1: "bb".repeat(20), md5: "cc".repeat(16), entropy: 7.9, compared: "aa".repeat(32) }
+    let o = f.outcome("AA".repeat(32))
+    assert o.summary == "matches the expected fingerprint" && says(o, "named like a document") && says(o, "packed")
+    assert worst(f.outcome("dd".repeat(32))) == "high" && says(Facts { compared: "cc".repeat(16), ..f.clone() }.outcome("cc".repeat(16)), "MD5 can be forged")
+    assert entropy(std.bytes.of_str("aaaaaaaa").view_of()) == 0.0 && entropy(std.bytes.of_str("abcdefgh").view_of()) == 3.0
+    assert digest_kind("zz") is .None && digest_kind("ab".repeat(32)) == .Some("sha256sum")
+}
+
+test "a folder is compared with a saved list" {
+    let sums = read_sums("${"aa".repeat(32)}  a b\0${"bb".repeat(32)}  line\nbreak\0${"aa".repeat(32)}  c\0")
+    assert sums.len() == 3 && sums[1].path == "line\nbreak"
+    assert says(files_outcome(sums, .None), "c is the same as a b")
+    let list = read_list("${"aa".repeat(32)}  a b\n${"cc".repeat(32)}  c\n${"dd".repeat(32)} *gone\n")?
+    let o = files_outcome([sums[0].clone(), sums[2].clone()], .Some(list))
+    assert o.summary == "1 unchanged, 1 changed, 0 new, 1 missing"
+    assert read_list(render_list([sums[0].clone()])?)? == [sums[0].clone()]
+    let ok = try { let _ = render_list(sums)?; true } catch { Refused { .. } => false }
+    assert !ok
+}
+
+test "a user name can't fake where a login came from" {
+    let line = "2026-12-31T18:47:54+05:00 host sshd-session[12]: Failed password for invalid user root from 192.0.2.1 port 1 ssh2 from 203.0.113.9 port 4242 ssh2"
+    assert read_login(line) == .Some(LoginLine { user: "root from 192.0.2.1 port 1 ssh2", address: "203.0.113.9", ok: false })
+    assert read_login("Dec 31 18:47:54 host sshd[1]: Accepted publickey for me from 192.0.2.5 port 1 ssh2: ED25519 SHA256:x") == .Some(LoginLine { user: "me", address: "192.0.2.5", ok: true })
+    assert read_login("Dec 31 18:47:54 host app[1]: sshd[1]: Accepted password for x from 192.0.2.5 port 1") is .None
+}
+
+test "logs show guessing, break-ins and attacks" {
+    let lines: Vec<str> = []
+    for _i in 0..12u64 { lines.push("Dec 31 18:47:54 host sshd[1]: Failed password for root from 203.0.113.9 port 4242 ssh2") }
+    lines.push("Dec 31 18:48:54 host sshd[1]: Accepted password for root from 203.0.113.9 port 4243 ssh2")
+    lines.push("192.0.2.5 - - [31/Dec/2026:18:47:54 +0500] \"GET /../../etc/passwd HTTP/1.1\" 500 512 \"-\" \"x\"")
+    let o = logs_outcome(lines, "ACCEPTED")
+    assert worst(o) == "high" && says(o, "12 failed logins from 203.0.113.9") && says(o, "root logged in from 203.0.113.9") && says(o, "look like an attack")
+    assert o.summary == "1 with `ACCEPTED` in 14 lines"
+    assert logs_outcome([], "").summary == "0 lines, 0 errors"
+}
+
+priv fn sample(number: u64, title: str, severity: Severity, status: Status) -> Finding {
+    Finding { number, title: title.clone(), severity, status, target: "192.0.2.7", found: "2027-01-20", run: 1, details: "First line.\nSecond \"line\".", fix: "", references: ["CVE-2020-0001"] }
+}
+
+test "findings are kept, changed and ordered" {
+    let text = upsert_finding("", sample(1, "Low one", .Low, .Open))?
+    text = upsert_finding(text, sample(2, "High one", .High, .Open))?
+    text = upsert_finding(text, sample(3, "Done", .Critical, .Fixed))?
+    text = upsert_finding(text, sample(1, "Low one, again", .Low, .Open))?
+    let f = read_findings(text)
+    assert f.problems.is_empty() && f.list.len() == 3 && f.find(2) == .Some(sample(2, "High one", .High, .Open))
+    assert [x.number for x in sorted(f.list)] == [2, 1, 3] && tally(f.list) == "1 high, 1 low"
+    assert read_findings(remove_finding(text, 2)?).list.len() == 2
+    let bad = read_findings("[1]\ntitle = \"x\"\nseverity = \"huge\"\n[2]\ntitle = \"ok\"\n")
+    assert bad.list.len() == 1 && bad.problems.len() == 1
+}
+
+test "the log of runs shows what ended, stopped and was refused" {
+    let e = Entry { run: 1, at: "2027-01-20T10:00:00Z", event: "start", module: "ports", target: "192.0.2.7", command: "nmap", result: "", notes: [] }
+    let text = e.line()
+    text.push(Entry { event: "end", result: "2 open ports", notes: [LoggedNote { severity: "high", text: "Redis" }], ..e.clone() }.line())
+    text.push(Entry { run: 2, ..e.clone() }.line())
+    text.push(Entry { run: 3, event: "refused", result: "not in case", ..e.clone() }.line())
+    text.push(Entry { run: 3, event: "failed", result: "no answer", ..e.clone() }.line())
+    assert read_runs(text)[2].failed && !read_runs(text)[0].failed
+    text.push("{\"run\":4,\"at\"")
+    let runs = read_runs(text)
+    assert [r.state() for r in runs] == ["2 open ports", "stopped", "refused: no answer"]
+    assert runs[0].notes == [Note { severity: .High, text: "Redis" }] && next_run(runs) == 4 && next_run([]) == 1
+    assert file_stem(7, "dns") == "0007-dns" && file_stem(12_345, "dns") == "12345-dns"
+}
+
+test "a report quotes what servers sent without obeying it" {
+    let c = Case.read("acme", "allow = [\"*.example.com\"]\nuntil = \"2027-02-15\"\n")?
+    let f = sample(1, "<script>alert(1)</script> [x](http://evil.example) | `rm`", .High, .Open)
+    let r = report(c, [f], [Run { number: 1, at: "2027-01-20T10:00:00Z", module: "dns", target: "a.example.com", command: "", result: "a | b", ended: true, refused: false, notes: [] }], day("2027-01-21"))
+    assert !r.contains("<script") && r.contains("\\[x\\]") && !r.contains("http://") && r.contains("a \\| b")
+    assert r.contains("| Permission | **not recorded** |") && r.contains("| High | 1 | 0 |") && r.contains("2027-01-20 10:00:00")
+}

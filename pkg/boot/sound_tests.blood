@@ -1,0 +1,57 @@
+namespace exon.boot
+
+/// The sample at `i`, from -1 to 1.
+priv fn sample(wav: Vec<u8>, i: u64) -> f32 {
+    let v = wav[44 + i * 2].to_i32() + wav[45 + i * 2].to_i32() * 256
+    (if v >= 32_768 { v - 65_536 } else { v }).to_f32() / 32_768.0
+}
+
+/// The average strength between two moments, in milliseconds.
+priv fn strength(wav: Vec<u8>, from: u64, to: u64) -> f32 {
+    let sum = 0.0f32
+    for i in from * SAMPLES_PER_MS..to * SAMPLES_PER_MS { sum += std.f32.abs(sample(wav, i)) }
+    sum / ((to - from) * SAMPLES_PER_MS).to_f32()
+}
+
+test "the sound is as long as the picture and says so" {
+    let wav = sound(1, 1.0)
+    assert (wav.len() - 44) / 2 == (GLITCH_END + REVEAL) / MS * SAMPLES_PER_MS
+    assert wav[0].to_u64() == 'R' && wav[8].to_u64() == 'W' && wav[24].to_u64() + wav[25].to_u64() * 256 == SAMPLE_RATE
+    assert wav[40].to_u64() + wav[41].to_u64() * 256 + wav[42].to_u64() * 65_536 == wav.len() - 44
+}
+
+test "it never gets too loud and starts and ends in silence" (seed: u64) {
+    let wav = sound(seed, 1.0)
+    let most = 0.0f32
+    for i in 0..(wav.len() - 44) / 2 { most = std.f32.max(most, std.f32.abs(sample(wav, i))) }
+    assert most <= PEAK && most > 0.15
+    assert std.f32.abs(sample(wav, 0)) < 0.01 && std.f32.abs(sample(wav, (wav.len() - 44) / 2 - 1)) < 0.01
+}
+
+test "volume turns it down to nothing" {
+    let quiet = sound(7, 0.0)
+    for i in 44..quiet.len() { assert quiet[i] == 0 }
+    assert strength(sound(7, 0.5), 850, 1_250) < strength(sound(7, 1.0), 850, 1_250) * 0.55
+}
+
+test "a row that slips is heard" {
+    let torn = 0.0f32
+    let calm = 0.0f32
+    let torn_steps: u64 = 0
+    let calm_steps: u64 = 0
+    for seed in 0..12u64 {
+        let wav = sound(seed, 1.0)
+        for step in 25..30u64 {
+            let s = strength(wav, step * 50, step * 50 + 25)
+            if slipped(seed, step, (step * 50).to_f32()) > 0 {
+                torn += s
+                torn_steps += 1
+            } else {
+                calm += s
+                calm_steps += 1
+            }
+        }
+    }
+    assert torn_steps > 0 && calm_steps > 0
+    assert torn / torn_steps.to_f32() > calm / calm_steps.to_f32() * 2.0
+}

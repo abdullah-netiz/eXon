@@ -1,0 +1,29 @@
+namespace exon.workspaces
+
+test "workspaces are read and one mistake leaves the others" {
+    let b = parse("[shop]\nfolder = \"~/work/shop\"\nabout = \"Web shop\"\ntabs = [[\"npm run dev\", \"\"], \"htop\", []]\n\n[blog]\n\n[bad]\nfolder = \"work\"\n\n[worse]\ntabs = [1]\n\n[main]\n\n[odd]\nfoldr = \"~\"\n")
+    assert [w.name.clone() for w in b.workspaces] == ["shop", "blog"]
+    assert b.workspaces[0].tabs == [["npm run dev", ""], ["htop"], [""]] && b.workspaces[1].folder == "~"
+    assert [p.name.clone() for p in b.problems] == ["bad", "worse", "main", "odd"] && parse("[a\n").problems.len() == 1
+    assert b.find("shop") is .Some(w) && w.path("/home/me") == "/home/me/work/shop" && b.workspaces[1].path("/home/me") == "/home/me"
+}
+
+test "what is written is read back" {
+    let w = Workspace { name: "my.shop", folder: "~/a \"b\"", about: "x", tabs: [["echo 'a'", ""], ["htop"]] }
+    let text = upsert("# mine\n[blog]\nfolder = \"~/blog\"\n", w)?
+    assert text.starts_with("# mine\n") && parse(text).workspaces.len() == 2 && parse(text).find("my.shop") == .Some(w.clone())
+    assert upsert(text, w)?.len() == text.len() && parse(remove(text, "my.shop")?).workspaces.len() == 1
+    assert upsert("", w)?.starts_with("# Your workspaces") && parse(HEADER).problems.is_empty()
+}
+
+test "folders suggest a name" {
+    for (folder, want) in [("/home/me/work/shop", "shop"), ("/w/My Shop (old)/", "My-Shop-old"), ("/w/.config", "config"), ("/", ""), ("/w/main", ""), ("/w/été", "t")] { assert suggest_name(folder) == want }
+}
+
+test "names and folders that can't work are refused" {
+    for bad in ["", "a b", "-x", "main", "a/b"] { assert name_problem(bad) is .Some(_) }
+    for folder in ["", "work", "../x", "~me/x"] {
+        let ok = try { let _ = Workspace.new("x", folder)?; true } catch { Refused { .. } => false }
+        assert !ok
+    }
+}

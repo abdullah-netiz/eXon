@@ -1,0 +1,214 @@
+/// The assistant in the window: what the terminal's last command was, a pane beside it for the
+/// conversation, and the way back for a command that was picked there. The conversation itself is
+/// `exon ask`.
+namespace exon.window
+
+/// More than anyone reads; `exon ask` shortens it further.
+priv const MOST_ROWS: u64 = 2_000
+priv const MOST_COMMAND: u64 = 2_000
+
+/// A question that is being asked, and where its answer belongs.
+@derive(Eq, Show)
+pub struct Asking {
+    /// The pane of the conversation.
+    pub pane: u64
+    /// The pane it is about, which gets the picked command.
+    pub origin: u64
+    /// The files that carry the question there and the command back.
+    pub about: str
+    pub reply: str
+}
+
+/// The last command of a terminal, with what it printed and how it ended. The shell's hook marks
+/// where each of these begins. Without marks, or in a full-screen program, it is what is on screen.
+pub fn last_moment(mut p: Pane, home: str) -> exon.assistant.Moment {
+    let folder = short_cwd(p.cwd, home)
+    let marks = p.state.term.prompt_marks_len()
+    let i = marks
+    while i > 0 && !p.state.term.is_alt_screen() {
+        i -= 1
+        let .Some(start) = p.state.term.prompt_mark_at(i) else { continue }
+        if !(start.phase is .Output(_)) { continue }
+        // The first of its command: the end is marked as output too, and both are one mark when
+        // nothing was printed.
+        if i > 0 && p.state.term.prompt_mark_at(i - 1) is .Some(earlier) && earlier.phase is .Output(_) { continue }
+        // Back to where the command was typed, and on to where its output ends.
+        let typed: Option<vt.PromptMark> = .None
+        let status: Option<i64> = .None
+        let k = i
+        while k > 0 {
+            k -= 1
+            let .Some(m) = p.state.term.prompt_mark_at(k) else { break }
+            if m.phase is .Input && typed is .None { typed = .Some(m) }
+            if m.phase is .Prompt {
+                if p.state.term.prompt_marks().exit_code_at(k) is .Some(code) { status = .Some(code.to_i64()) }
+                break
+            }
+        }
+        let command = if typed is .Some(m) { between(mut p, point(m), point(start)).trim() } else { "" }
+        let end = if i + 1 < marks && p.state.term.prompt_mark_at(i + 1) is .Some(next) { point(next) } else { last_point(p) }
+        let output = between(mut p, latest(point(start), end), end)
+        return exon.assistant.Moment { command, output, status, folder }
+    }
+    let rows = [p.state.term.row_text(r) for r in 0..p.state.term.rows()]
+    exon.assistant.Moment { command: "", output: std.text.join(rows, "\n"), status: .None, folder }
+}
+
+priv fn point(m: vt.PromptMark) -> vt.AbsPoint { vt.AbsPoint { abs_row: m.abs_row, col: m.col } }
+
+priv fn last_point(p: Pane) -> vt.AbsPoint { vt.AbsPoint { abs_row: p.state.term.total_rows(), col: 0 } }
+
+/// The start, or a later one when the output is too long to take whole: its end matters most.
+priv fn latest(start: vt.AbsPoint, end: vt.AbsPoint) -> vt.AbsPoint {
+    if end.abs_row > start.abs_row + MOST_ROWS { vt.AbsPoint { abs_row: end.abs_row - MOST_ROWS, col: 0 } } else { start }
+}
+
+/// The text from one point up to another, with wrapped lines joined again. The terminal can only read
+/// out a selection, so the person's own is put aside for a moment.
+priv fn between(mut p: Pane, from: vt.AbsPoint, to: vt.AbsPoint) -> str {
+    if to.abs_row < from.abs_row || to.abs_row == from.abs_row && to.col <= from.col { return "" }
+    // Selections include their last cell.
+    let last = if to.col > 0 { vt.AbsPoint { abs_row: to.abs_row, col: to.col - 1 } } else { vt.AbsPoint { abs_row: to.abs_row - 1, col: p.state.term.size().cols - 1 } }
+    let own = p.state.term.selection()
+    p.state.term.set_selection(vt.Selection { anchor: from, focus: last, kind: .Char })
+    let text = p.state.term.selected_text()
+    if own is .Some(s) { p.state.term.set_selection(s) } else { p.state.term.clear_selection() }
+    text
+}
+
+/// Opens the assistant beside a pane, or goes to it if it is already there. With `explain` it starts
+/// from the last command.
+priv fn open_assistant(mut app: App, shells: view Shells, origin: u64, explain: bool, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    for q in app.asking {
+        if q.pane == origin || q.origin == origin {
+            if tab_of(app, q.pane) is .Some(t) {
+                app.frame.active = t
+                focus_pane(mut app, shells, q.pane, now)
+            }
+            return
+        }
+    }
+    let .Some(i) = app.frame.pane_index(origin) else { return }
+    if !explain {
+        ask_beside(mut app, shells, origin, [], now)
+        return
+    }
+    let m = last_moment(mut app.frame.panes[i], app.home.dir)
+    let folder = std.path.join(app.home.private_dir, "exon")
+    let about = std.path.join(folder, "ask-${app.next_id}-$now.json")
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        write_private(about, std.json.encode(m))?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            app.frame.problem = "can't write $path: ${std.text.show(kind)}"
+            mark_main(mut app)
+            return
+        }
+    }
+    ask_beside(mut app, shells, origin, ["--about", about], now)
+}
+
+/// Starts `exon ask` with more arguments beside the terminal it is about.
+priv fn ask_beside(mut app: App, shells: view Shells, origin: u64, more: Vec<str>, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let id = app.next_id
+    let folder = std.path.join(app.home.private_dir, "exon")
+    // Made here for a conversation that writes its answer there.
+    let _ = std.sys.Fs.make_dir_all(folder) ?? ()
+    let about = if more.len() == 2 && more[0] == "--about" { more[1].clone() } else { "" }
+    let q = Asking { pane: id, origin, about, reply: std.path.join(folder, "ask-$id-$now.reply") }
+    let args: Vec<str> = [std.path.join(app.home.programs, "exon"), "ask", "--reply", q.reply.clone()]
+    for a in more { args.push(a.clone()) }
+    if !open_beside(mut app, shells, id, .Program { args }, now) {
+        forget(q)
+        return
+    }
+    if app.frame.pane_index(id) is .Some(at) { app.frame.panes[at].title = "assistant" }
+    app.asking.push(q)
+}
+
+/// Starts a program right of the focused pane, or in a tab of its own when there is no room.
+priv fn open_beside(mut app: App, shells: view Shells, id: u64, launch: Launch, now: u64) -> bool
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let t = app.frame.active
+    if t < app.frame.tabs.len() {
+        let before = app.frame.tabs[t].tree.clone()
+        if app.frame.tabs[t].tree.split(before.focused, .Across, id) {
+            for p in app.frame.placement().panes {
+                if p.id == id && p.rect.w >= MIN_PANE_W && p.rect.h >= MIN_PANE_H && start_pane(mut app, shells, id, "", inside(p.rect), launch) {
+                    sync_layout(mut app, shells, now)
+                    return true
+                }
+            }
+            app.frame.tabs[t].tree = move before
+        }
+    }
+    if !start_pane(mut app, shells, id, "", inside(app.frame.workspace()), launch) { return false }
+    add_tab(mut app, exon.layout.Tree.new(id))
+    sync_layout(mut app, shells, now)
+    true
+}
+
+/// The conversation is over: a picked command goes to the prompt it was for, where the person can
+/// change it and has to press Enter.
+priv fn close_assistant(mut app: App, shells: view Shells, pane: u64, now: u64) needs { ui.WindowHost, std.sys.Fs } {
+    for i in 0..app.asking.len() {
+        if app.asking[i].pane != pane { continue }
+        let q = app.asking[i].clone()
+        let _ = app.asking.try_remove(i)
+        let command = picked(read_text(q.reply) ?? "")
+        forget(q)
+        let .Some(at) = app.frame.pane_index(q.origin) else { return }
+        if tab_of(app, q.origin) is .Some(t) {
+            app.frame.active = t
+            focus_pane(mut app, shells, q.origin, now)
+        }
+        if command.is_empty() || !app.frame.panes[at].running { return }
+        let actions: Vec<ui.terminal.PaneAction> = []
+        app.frame.panes[at].state.handle_input(.Paste(command), now, mut actions)
+        dispatch(mut app, shells, q.origin, move actions, now, false)
+        return
+    }
+}
+
+/// Ends a question whose pane is gone, without an answer.
+priv fn drop_question(mut app: App, pane: u64) needs { std.sys.Fs } {
+    for i in 0..app.asking.len() {
+        if app.asking[i].pane != pane { continue }
+        forget(app.asking[i])
+        let _ = app.asking.try_remove(i)
+        return
+    }
+}
+
+/// One line without control characters, so that it can't press Enter by itself.
+pub fn picked(text: str) -> str {
+    let line = if text.is_empty() { "" } else { plain_line(text.lines()[0]).trim() }
+    if line.len() > MOST_COMMAND { "" } else { line }
+}
+
+/// Deletes what the question left behind.
+priv fn forget(q: Asking) needs { std.sys.Fs } {
+    for file in [q.about.clone(), q.reply.clone()] { if !file.is_empty() && (std.sys.Fs.exists(file) ?? false) { let _ = std.sys.Fs.remove(file) ?? () } }
+}
+
+/// Replaces a file as a whole with one that only this user can read.
+priv fn replace_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let staged = "$path.new"
+    if std.sys.Fs.exists(staged)? { std.sys.Fs.remove(staged)? }
+    write_private(staged, text)?
+    std.sys.Fs.rename(staged, path)?
+}
+
+/// Writes a new file that only this user can read.
+priv fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+    let written: Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?) } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    written?
+}

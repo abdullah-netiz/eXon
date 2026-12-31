@@ -7,15 +7,15 @@ sig(T.XTestFakeKeyEvent,[P,C.c_uint,C.c_int,U]); sig(T.XTestFakeMotionEvent,[P,C
 sig(X.XFlush,[P]); sig(X.XSync,[P,C.c_int]); sig(X.XDefaultRootWindow,[P],U); sig(X.XSetInputFocus,[P,U,C.c_int,U]); sig(X.XMoveWindow,[P,U,C.c_int,C.c_int]); sig(X.XFetchName,[P,U,C.POINTER(C.c_char_p)]); sig(X.XRaiseWindow,[P,U])
 sig(X.XQueryTree,[P,U,C.POINTER(U),C.POINTER(U),C.POINTER(C.POINTER(U)),C.POINTER(C.c_uint)])
 HANDLER=C.CFUNCTYPE(C.c_int,P,P)(lambda a,b:0); X.XSetErrorHandler(HANDLER)
-NAMES={" ":"space","/":"slash",".":"period","-":"minus",">":"greater","_":"underscore","$":"dollar",";":"semicolon","&":"ampersand",'"':"quotedbl","=":"equal","@":"at",":":"colon"}
+NAMES={" ":"space","/":"slash",".":"period","-":"minus",">":"greater","_":"underscore","$":"dollar",";":"semicolon","&":"ampersand",'"':"quotedbl","=":"equal","@":"at",":":"colon","*":"asterisk","|":"bar","~":"asciitilde"}
 class Desk:
     def __init__(s,num,out,size="2400x900"):
         s.D=":%d"%num; s.out=out; os.makedirs(out,exist_ok=True)
         s.xs=S.Popen(["Xwayland",s.D,"-geometry",size,"-noreset"],stdout=S.DEVNULL,stderr=S.DEVNULL)
-        for _ in range(50):
-            s.d=X.XOpenDisplay(s.D.encode())
-            if s.d: break
-            time.sleep(.1)
+        # It can take many seconds on a busy machine. Going on without it would crash this script.
+        end=time.time()+25; s.d=None
+        while not s.d and time.time()<end and s.xs.poll() is None: time.sleep(.1); s.d=X.XOpenDisplay(s.D.encode())
+        if not s.d: s.xs.kill(); raise SystemExit(f"FAIL the private X server {s.D} did not start (exit status {s.xs.poll()})")
         s.root=X.XDefaultRootWindow(s.d); s.fails=0
         s.env={**os.environ,"DISPLAY":s.D,"XDG_STATE_HOME":out+"/state","XDG_CACHE_HOME":out+"/cache","XDG_CONFIG_HOME":out+"/config","XDG_DATA_HOME":out+"/data"}; s.env.pop("WAYLAND_DISPLAY",None)
         s.log=open(out+"/log","w")
@@ -50,7 +50,7 @@ class Desk:
         X.XFlush(s.d); time.sleep(.01)
     def cs(s,l): s.key(l,"Control_L","Shift_L")
     def text(s,t):
-        for c in t: s.key(NAMES.get(c,c),*(("Shift_L",) if c in '>_$&"@:' or c.isupper() else ()))
+        for c in t: s.key(NAMES.get(c,c),*(("Shift_L",) if c in '>_$&"@:*|~' or c.isupper() else ()))
     def ask(s,cmd,wait=8):
         """Runs a command in the focused terminal and returns what it wrote."""
         f=s.out+"/answer"

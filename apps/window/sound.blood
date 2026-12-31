@@ -1,0 +1,36 @@
+/// Plays the startup sound through a program the system already has, so that EXON needs no sound
+/// library and follows the volume, output and mute that are set there. No such program, no sound.
+namespace exon.window
+
+/// Starts the first player there is and answers its process id at once.
+priv const PLAY: str = r##"for p in pw-play paplay aplay; do
+    if command -v "$p" >/dev/null 2>&1; then "$p" "$1" </dev/null >/dev/null 2>&1 & echo $!; exit; fi
+done"##
+priv const START_NS: u64 = 1_000_000_000
+
+/// Plays it once, and gives the player's process id. A sound that can't be played is no reason to
+/// bother anyone.
+priv fn play_startup(home: Home, seed: u64, volume: f32) -> Option<u64> needs { std.sys.Fs, std.sys.Process } {
+    if volume <= 0.0 { return .None }
+    let file = std.path.join(home.cache, "startup.wav")
+    try {
+        std.sys.Fs.make_dir_all(home.cache)?
+        std.sys.Fs.write_atomic(file, exon.boot.sound(seed, volume).view_of())?
+        let cmd = std.sys.command("sh")
+        cmd.args = ["-c", PLAY.clone(), "exon", file]
+        cmd.timeout_ns = START_NS
+        let pid = std.num.parse_u64(std.sys.Process.run(cmd)?.stdout.trim()) ?? 0
+        if pid > 1 { .Some(pid) } else { .None }
+    } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => .None }
+}
+
+/// Stops the sound, if it still plays.
+priv fn hush(mut app: App) needs { std.sys.Process } {
+    let .Some(pid) = app.playing else { return }
+    app.playing = .None
+    let cmd = std.sys.command("kill")
+    cmd.args = ["$pid"]
+    cmd.timeout_ns = START_NS
+    // It has most likely ended by itself.
+    let _ = std.sys.Process.run(cmd) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "", timed_out: false, elapsed_ms: 0 }
+}

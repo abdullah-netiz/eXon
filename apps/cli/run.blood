@@ -3,14 +3,14 @@ namespace exon.cli
 
 /// Keywords may call keywords; this stops two that call each other.
 priv const MAX_DEPTH: u64 = 8
-priv const INTERRUPTED: u8 = 130
+pub const INTERRUPTED: u8 = 130
 
-/// Runs before each step. `$1` is the launcher folder and `$2` the depth, both passed as
+/// Runs before each step. `$1` holds the launcher folder and EXON's own, and `$2` the depth, both passed as
 /// arguments; what is left are the step's own values.
 priv const PRELUDE: str = "export PATH=\"$$PATH:$$1\" EXON_DEPTH=\"$$2\"; shift 2\n"
 
-pub fn run_keyword(k: exon.keywords.Keyword, words: [str], bin: str, assume_yes: bool) -> u8
-    needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Clock } fails { Refusal, std.sys.IoError }
+pub fn run_keyword(k: exon.keywords.Keyword, words: [str], paths: Paths, assume_yes: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Clock } fails { Refusal, std.sys.IoError }
 {
     let values = try { exon.keywords.bind(k.params, words)? } catch {
         exon.keywords.TemplateError { message } => fail Refusal { message: "$message\nusage: ${k.usage()}" }
@@ -22,12 +22,25 @@ pub fn run_keyword(k: exon.keywords.Keyword, words: [str], bin: str, assume_yes:
     }
     if depth >= MAX_DEPTH { fail Refusal { message: "`${k.name}` is part of a loop: keywords are calling each other" } }
     let paint = Paint { on: std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR") is .None }
+    // Before the question: there is no point in agreeing to something that is then refused.
+    let scanned = scan_value(k, values)
+    let open: Option<OpenCase> = if scanned.is_empty() { .None } else { permit(paths, target_of(scanned)?, k.name)?.open }
     if k.rules.confirm && !assume_yes && !confirmed(k, values, paint)? { return INTERRUPTED }
 
+    let job = begin(open, k.name, scanned, std.text.join([s.text.clone() for s in k.steps], "; "))?
+    let own = std.path.parent(std.sys.Process.self_path()?) ?? ""
     let watcher = std.sys.Signals.open([.Int])?
-    let outcome: Result<u8, std.sys.IoError> = try { .Ok(run_steps(k, values, bin, depth, paint, watcher)?) } catch { e => .Err(e) }
+    let outcome: Result<u8, std.sys.IoError> = try { .Ok(run_steps(k, values, "${paths.bin}:$own", depth, paint, watcher)?) } catch { e => .Err(e) }
     std.sys.Signals.close(move watcher)?
-    outcome?
+    let code = outcome?
+    write_down(job, exon.research.Outcome { summary: if code == 0 { "done" } else if code == INTERRUPTED { "stopped" } else { "failed with status $code" }, failed: code != 0, ..exon.research.Outcome.new() })?
+    code
+}
+
+/// The word that a keyword's `scan` names, which must be a target the open case allows.
+priv fn scan_value(k: exon.keywords.Keyword, values: Vec<str>) -> str {
+    for i in 0..k.params.len() { if !k.scan.is_empty() && k.params[i].name == k.scan { return values[i].clone() } }
+    ""
 }
 
 priv fn run_steps(k: exon.keywords.Keyword, values: Vec<str>, bin: str, depth: u64, paint: Paint, watcher: view std.sys.SignalWatcher) -> u8
@@ -93,6 +106,16 @@ pub struct Paint { pub on: bool }
 pub fn Paint.accent(p: Paint, s: str) -> str { p.wrap("1;33", s) }
 pub fn Paint.faint(p: Paint, s: str) -> str { p.wrap("90", s) }
 pub fn Paint.danger(p: Paint, s: str) -> str { p.wrap("31", s) }
+pub fn Paint.ink(p: Paint, ink: exon.page.Ink, s: str) -> str {
+    match ink {
+        .Plain => s.clone()
+        .Strong => p.wrap("1", s)
+        .Faint => p.faint(s)
+        .Good => p.wrap("32", s)
+        .Warn => p.wrap("33", s)
+        .Bad => p.danger(s)
+    }
+}
 priv fn Paint.wrap(p: Paint, code: str, s: str) -> str { if p.on { "\x1b[${code}m$s\x1b[0m" } else { s.clone() } }
 
 /// `850ms`, `4.2s` or `3m 07s`.

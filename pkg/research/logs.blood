@@ -1,0 +1,184 @@
+/// What stands out in a log: logins, password guessing, and requests that look like an attack.
+///
+/// It understands the system journal and `auth.log`, and the access logs of Apache and nginx. For any
+/// other text it counts lines and errors.
+namespace exon.research
+
+priv struct Tally {
+    names: Map<str, u64>
+}
+
+priv fn Tally.new() -> Tally { Tally { names: Map.new() } }
+
+/// A log can hold millions of made-up names; the busiest ones come early, so the rest is not kept.
+priv const MOST_NAMES: u64 = 50_000
+
+priv fn Tally.add(mut t: Tally, name: str) {
+    let n = t.names.lookup(name) ?? 0
+    if n > 0 || t.names.len() < MOST_NAMES { t.names.insert(name.clone(), n + 1) }
+}
+
+priv fn Tally.of(t: Tally, name: str) -> u64 { t.names.lookup(name) ?? 0 }
+
+/// The most frequent first.
+priv fn Tally.top(t: Tally, n: u64) -> Vec<(str, u64)> {
+    let all = [(k.clone(), t.of(k)) for k in t.names.keys_view()]
+    all.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+    all.truncate(n)
+    all
+}
+
+priv const PROBES: [(str, str); 9] = [
+    ("../", "asks for files outside the site"), ("..%2f", "asks for files outside the site"), ("/etc/passwd", "asks for system files"), ("/.env", "asks for secrets")
+    ("/.git/", "asks for the source code"), ("union+select", "tries SQL injection"), ("union%20select", "tries SQL injection"), ("%3cscript", "tries script injection"), ("$${jndi:", "tries the Log4j hole")
+]
+/// So many failures from one address are guessing, not a person who forgot a password.
+priv const GUESSING: u64 = 10
+
+pub fn logs_outcome(lines: Vec<str>, find: str) -> Outcome {
+    let o = Outcome.new()
+    let errors: u64 = 0
+    let failed = Tally.new()
+    let tried = Tally.new()
+    let visitors = Tally.new()
+    let pages = Tally.new()
+    let statuses = Tally.new()
+    let programs = Tally.new()
+    let probes: Vec<(str, str, str)> = []
+    let probing: u64 = 0
+    let logins: Vec<(str, str, bool)> = []
+    let hits: Vec<str> = []
+    let found: u64 = 0
+    let want = std.text.ascii_lower_str(find)
+    for line in lines {
+        let lower = std.text.ascii_lower_str(line)
+        if !want.is_empty() && lower.contains(want) {
+            found += 1
+            // The newest ones are at the end.
+            if hits.len() == SHOWN_HITS { let _ = hits.try_remove(0) }
+            hits.push(line.clone())
+        }
+        if read_request(line) is .Some(r) {
+            visitors.add(r.0)
+            pages.add(exon.page.short(r.1, 100))
+            statuses.add("${r.2[0..1]}xx")
+            if r.2.starts_with("5") { errors += 1 }
+            let asked = std.text.ascii_lower_str(r.1)
+            for (sign, what) in PROBES {
+                if asked.contains(sign) {
+                    probing += 1
+                    if probes.len() < 8 { probes.push((r.0.clone(), what.clone(), exon.page.short(r.1, 90))) }
+                    break
+                }
+            }
+            continue
+        }
+        if lower.contains("error") || lower.contains("fatal") || lower.contains("critical") { errors += 1 }
+        if program_of(line) is .Some(p) { programs.add(p) }
+        if read_login(line) is .Some(l) {
+            let LoginLine { user, address, ok } = l
+            if ok { logins.push((user, address.clone(), failed.of(address) >= GUESSING)) } else {
+                failed.add(address)
+                tried.add(user)
+            }
+        }
+    }
+    let overview: Vec<Vec<exon.page.Span>> = [[exon.page.span(.Faint, "lines"), exon.page.span(.Plain, "${lines.len()}")], [exon.page.span(.Faint, "errors"), exon.page.span(if errors > 0 { .Warn } else { .Plain }, "$errors")]]
+    o.page.table(overview)
+    if !want.is_empty() {
+        part(mut o, "${exon.page.count(found, "line")} with `$find`${if found > hits.len() { ", the last ${hits.len()}" } else { "" }}")
+        for h in hits { o.page.line(.Plain, "  ${exon.page.short(h, 400)}") }
+    }
+    ranking(mut o, "Busiest visitors", visitors)
+    ranking(mut o, "Most requested", pages)
+    ranking(mut o, "Answers", statuses)
+    ranking(mut o, "Failed logins from", failed)
+    ranking(mut o, "Names they tried", tried)
+    if !logins.is_empty() {
+        part(mut o, "Logins")
+        let rows: Vec<Vec<exon.page.Span>> = []
+        for i in logins.len() - std.num.min(logins.len(), 10)..logins.len() { rows.push([exon.page.span(.Good, logins[i].0), exon.page.span(.Plain, logins[i].1)]) }
+        o.page.table(rows)
+    }
+    if !probes.is_empty() {
+        part(mut o, "Requests that look like an attack")
+        o.page.table([[exon.page.span(.Bad, p.0), exon.page.span(.Plain, p.1), exon.page.span(.Faint, p.2)] for p in probes])
+        o.note(.Low, "${exon.page.count(probing, "request")} that look like an attack, for example from ${probes[0].0}")
+    }
+    if visitors.names.is_empty() { ranking(mut o, "Most talkative programs", programs) }
+    for (address, n) in failed.top(5) { if n >= GUESSING { o.note(.Medium, "$n failed logins from $address: someone is guessing passwords") } }
+    for l in logins { if l.2 { o.note(.High, "${l.0} logged in from ${l.1} after many failures from there: the password may have been guessed") } }
+    o.summary = "${exon.page.count(lines.len(), "line")}, ${exon.page.count(errors, "error")}"
+    if !want.is_empty() { o.summary = "$found with `$find` in ${exon.page.count(lines.len(), "line")}" }
+    o
+}
+
+priv const SHOWN_HITS: u64 = 40
+
+priv fn part(mut o: Outcome, title: str) {
+    o.page.gap()
+    o.page.line(.Strong, "  $title")
+}
+
+priv fn ranking(mut o: Outcome, title: str, t: Tally) {
+    if t.names.is_empty() { return }
+    part(mut o, title)
+    o.page.table([[exon.page.span(.Good, "$n"), exon.page.span(.Plain, name)] for (name, n) in t.top(6)])
+}
+
+/// The visitor, path and status in an access log line:
+/// `203.0.113.9 - - [31/Dec/2026:18:47:54 +0500] "GET / HTTP/1.1" 200 512 "-" "curl/8"`.
+priv fn read_request(line: str) -> Option<(str, str, str)> {
+    let open = line.find("\"") ?? 0
+    if open == 0 || !line[0..open].contains("[") { return .None }
+    let rest = line[open + 1..line.len()].clone()
+    let close = rest.find("\" ") ?? 0
+    if close == 0 { return .None }
+    let request = rest[0..close].clone().split(" ")
+    let status = rest[close + 2..rest.len()].clone().split(" ")[0].clone()
+    if request.len() < 2 || status.len() != 3 || !std.text.is_ascii_digit(status.byte(0)) { return .None }
+    .Some((line.split(" ")[0].clone(), request[1].clone(), status))
+}
+
+@derive(Eq, Show)
+pub struct LoginLine {
+    pub user: str
+    pub address: str
+    pub ok: bool
+}
+
+/// What `sshd` says about a login. The user name is chosen by whoever connects, so it is read from
+/// the fixed words around it and never the other way round.
+pub fn read_login(line: str) -> Option<LoginLine> {
+    let body = message_of(line, "sshd")
+    if body.is_empty() { return .None }
+    let ok = body.starts_with("Accepted ")
+    if !ok && !body.starts_with("Failed password for ") { return .None }
+    let from = std.text.rfind(body, " from ") ?? 0
+    let start = body.find(" for ") ?? 0
+    if from <= start { return .None }
+    let user = body[start + 5..from].clone()
+    if user.starts_with("invalid user ") { user = user[13..user.len()].clone() }
+    .Some(LoginLine { user: exon.page.clean(user), address: exon.page.clean(body[from + 6..body.len()].clone().split(" ")[0]), ok })
+}
+
+/// The message of a line written by `program` (`sshd[12]:` or `sshd-session[12]:`), or nothing.
+/// Only the word before the first colon and space names the program: the message after it can hold
+/// anything, such as another program's name.
+priv fn message_of(line: str, program: str) -> str {
+    let end = line.find(": ") ?? 0
+    if end == 0 { return "" }
+    let from = std.text.rfind(line[0..end].clone(), " ") ?? 0
+    let tag = line[from + 1..end].clone()
+    if tag == program || tag.starts_with("$program[") || tag.starts_with("$program-") { line[end + 2..line.len()].clone() } else { "" }
+}
+
+/// The program in `2026-12-31T18:47:54+05:00 host cupsd[927]: ...` or `Dec 31 18:47:54 host cupsd[927]: ...`.
+priv fn program_of(line: str) -> Option<str> {
+    let end = line.find(": ") ?? 0
+    if end == 0 || end > 120 { return .None }
+    let words = [w.clone() for w in line[0..end].clone().split(" ") if !w.is_empty()]
+    if words.len() < 3 || words.len() > 5 { return .None }
+    let last = words[words.len() - 1].clone()
+    .Some(exon.page.clean(last[0..(last.find("[") ?? last.len())]))
+}

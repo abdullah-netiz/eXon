@@ -74,6 +74,7 @@ priv fn change_settings(mut app: App, shells: view Shells, c: exon.settings.Chan
 priv enum Edit {
     Setting { change: exon.settings.Change }
     Server { server: exon.servers.Server }
+    Workspace { workspace: exon.workspaces.Workspace }
 }
 
 /// Changes one of the person's files under a lock, so that two windows changing it at the same
@@ -86,6 +87,7 @@ priv fn edit_file(path: str, edit: Edit) -> Option<str> needs { std.sys.Fs } {
             let next = match edit {
                 .Setting(change) => exon.settings.change(text, change)?
                 .Server(server) => exon.servers.upsert(text, server)?
+                .Workspace(workspace) => exon.workspaces.upsert(text, workspace)?
             }
             std.sys.Fs.write_atomic(path, std.bytes.of_str(next).view_of())?
         }?

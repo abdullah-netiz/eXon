@@ -1,0 +1,46 @@
+/// The words and options after a command.
+namespace exon.cli
+
+pub struct Args {
+    pub words: Vec<str>
+    priv flags: Vec<str>
+    priv values: Vec<(str, str)>
+}
+
+/// Sorts out `args`. An option that is in neither list is a mistake worth stopping for: `--exlude x`
+/// must not quietly scan `x`.
+pub fn Args.read(args: [str], flags: Vec<str>, valued: Vec<str>) -> Args fails { Refusal } {
+    let out = Args { words: [], flags: [], values: [] }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if !a.starts_with("--") {
+            out.words.push(a)
+        } else if flags.contains(a) {
+            out.flags.push(a)
+        } else if valued.contains(a) {
+            if i >= args.len() { fail Refusal { message: "`$a` needs a value" } }
+            out.values.push((a, args[i].clone()))
+            i += 1
+        } else {
+            fail Refusal { message: "unknown option `$a`" }
+        }
+    }
+    out
+}
+
+pub fn Args.has(a: Args, flag: str) -> bool { a.flags.contains(flag) }
+
+/// Every value given for an option, in order.
+pub fn Args.all(a: Args, option: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in a.values { if v.0 == option { out.push(v.1.clone()) } }
+    out
+}
+
+/// The last value given for an option, or empty.
+pub fn Args.value(a: Args, option: str) -> str {
+    let all = a.all(option)
+    if all.is_empty() { "" } else { all[all.len() - 1].clone() }
+}

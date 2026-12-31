@@ -1,0 +1,204 @@
+/// Workspaces in the window: each has its own tabs, and only one is on screen. The others keep
+/// running out of sight. After a restart they come back when they are opened, so that a dozen projects
+/// don't start a hundred shells at login.
+namespace exon.window
+
+priv const MAX_SHELVES: u64 = 32
+/// A shell that says nothing about its prompts gets its command after this long.
+priv const PROMPT_NS: u64 = 3_000_000_000
+
+/// A workspace that is not on screen.
+pub struct Shelf {
+    pub name: str
+    /// Its running tabs, or none if it hasn't been opened since EXON started.
+    pub tabs: Vec<Tab>
+    pub active: u64
+    /// How it was left, for as long as it isn't running.
+    pub saved: Vec<SavedTab>
+}
+
+/// Words for a shell that is still starting.
+pub struct Pending {
+    pub pane: u64
+    pub text: str
+    pub since: u64
+}
+
+/// The workspaces that are open: on screen, running, or waiting to come back. `main` comes first.
+pub fn Frame.open_workspaces(f: Frame) -> Vec<str> {
+    let out: Vec<str> = []
+    let is_open = [s.name.clone() for s in f.shelves]
+    is_open.push(f.workspace.clone())
+    if is_open.contains(exon.workspaces.MAIN) { out.push(exon.workspaces.MAIN.clone()) }
+    for w in f.workspaces { if is_open.contains(w.name) { out.push(w.name.clone()) } }
+    // One whose entry was taken out of the file is still there.
+    for name in is_open { if !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+
+pub fn Frame.workspace_of(f: Frame, name: str) -> Option<exon.workspaces.Workspace> {
+    for w in f.workspaces { if w.name == name { return .Some(w.clone()) } }
+    .None
+}
+
+/// What the palette says about one: how many tabs it has, or nothing if it isn't open.
+pub fn Frame.workspace_state(f: Frame, name: str) -> str {
+    for s in f.shelves {
+        if s.name != name { continue }
+        return if s.tabs.is_empty() { exon.page.count(s.saved.len(), "tab") } else { "${exon.page.count(s.tabs.len(), "tab")}, running" }
+    }
+    ""
+}
+
+/// The names in the top bar with their places. Nothing while `main` is all there is.
+pub fn Frame.workspace_chips(f: Frame) -> Vec<(str, ui.Rect)> {
+    let names = f.open_workspaces()
+    let out: Vec<(str, ui.Rect)> = []
+    if names.len() < 2 && f.workspace == exon.workspaces.MAIN { return out }
+    let x = 176.0f32
+    for name in names {
+        let w = exon.page.width(name).to_f32() * SMALL * 0.6 + 16.0
+        if x + w > f.w - 200.0 { break }
+        out.push((name.clone(), ui.Rect.new(x, 6.0, w, 17.0)))
+        x += w + 6.0
+    }
+    out
+}
+
+priv fn draw_chips(f: Frame, mut v: ui.View<Msg>) {
+    let p = f.palette
+    for (name, r) in f.workspace_chips() {
+        let on = name == f.workspace
+        if on { fill(mut v, r.x, r.y, r.w, r.h, p.accent, 1.0) } else { outline(mut v, r, p.border) }
+        label(mut v, r.x + 8.0, r.y + 2.0, r.w - 8.0, name, SMALL, if on { p.bg } else { p.text_dim }, .Left)
+    }
+}
+
+/// Puts another workspace on screen, starting it if it isn't running.
+priv fn open_workspace(mut app: App, shells: view Shells, name: str, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    if name == app.frame.workspace { return }
+    let tabs = std.mem.take(mut app.frame.tabs)
+    if !tabs.is_empty() { app.frame.shelves.push(Shelf { name: app.frame.workspace.clone(), tabs: move tabs, active: app.frame.active, saved: [] }) }
+    app.frame.workspace = name.clone()
+    app.frame.active = 0
+    app.dragging = .None
+    app.grabbed = .None
+    let saved: Vec<SavedTab> = []
+    let active: u64 = 0
+    for i in 0..app.frame.shelves.len() {
+        if app.frame.shelves[i].name != name { continue }
+        if app.frame.shelves.try_remove(i) is .Some(s) {
+            let Shelf { tabs: running, active: at, saved: left, .. } = move s
+            app.frame.tabs = move running
+            saved = move left
+            active = at
+        }
+        break
+    }
+    let entry = app.frame.workspace_of(name)
+    if !app.frame.tabs.is_empty() { app.frame.active = std.num.min(active, app.frame.tabs.len() - 1) } else if entry is .Some(w) && !w.tabs.is_empty() { start_tabs(mut app, shells, w, now) } else { restore(mut app, shells, saved, active, now) }
+    if app.frame.tabs.is_empty() { let _ = new_tab(mut app, shells, if entry is .Some(w) { w.path(app.home.dir) } else { "" }, now) }
+    sync_layout(mut app, shells, now)
+    mark_main(mut app)
+}
+
+/// Opens the tabs that the person's file describes, and runs the command of each pane once its shell
+/// is ready.
+priv fn start_tabs(mut app: App, shells: view Shells, w: exon.workspaces.Workspace, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let folder = w.path(app.home.dir)
+    let first = app.frame.tabs.len()
+    for commands in w.tabs {
+        let ids = [app.next_id + i for i in 0..commands.len()]
+        let tree = exon.layout.Tree.new(ids[0])
+        // The first on the left, the others under each other on the right.
+        for i in 1..ids.len() { let _ = tree.split(ids[i - 1], if i == 1 { .Across } else { .Down }, ids[i]) }
+        tree.focus(ids[0])
+        for place in tree.place(app.frame.workspace(), SPLIT_GAP).panes {
+            if !start_pane(mut app, shells, place.id, folder, inside(place.rect), .Shell) {
+                let _ = tree.remove(place.id)
+                continue
+            }
+            for i in 0..ids.len() { if ids[i] == place.id && !commands[i].trim().is_empty() { app.pending.push(Pending { pane: place.id, text: "${commands[i].trim()}\r", since: now }) } }
+        }
+        app.next_id = std.num.max(app.next_id, ids[ids.len() - 1] + 1)
+        add_tab(mut app, move tree)
+    }
+    app.frame.active = std.num.min(first, std.num.max(app.frame.tabs.len(), 1) - 1)
+}
+
+/// Types what waits for a shell as soon as that shows its prompt.
+priv fn send_pending(mut app: App, shells: view Shells, now: u64) {
+    if app.pending.is_empty() { return }
+    let later: Vec<Pending> = []
+    for p in app.pending {
+        let .Some(i) = app.frame.pane_index(p.pane) else { continue }
+        let n = app.frame.panes[i].state.term.prompt_marks_len()
+        let ready = n > 0 && app.frame.panes[i].state.term.prompt_mark_at(n - 1) is .Some(m) && m.phase is .Input
+        if ready || now - std.num.min(p.since, now) > PROMPT_NS { send(shells, p.pane, std.bytes.Bytes.from_vec(std.bytes.of_str(p.text))) } else { later.push(p.clone()) }
+    }
+    app.pending = move later
+}
+
+/// Ends everything in the workspace on screen and goes back to `main`.
+priv fn close_workspace(mut app: App, shells: view Shells, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    if app.frame.workspace == exon.workspaces.MAIN { return }
+    let tabs = std.mem.take(mut app.frame.tabs)
+    for t in tabs {
+        for id in t.tree.panes() {
+            let .Some(i) = app.frame.pane_index(id) else { continue }
+            shells_push_cmd(shells.shared, shells.waker, .Remove { shell_id: id })
+            app.frame.panes[i].state.release_gpu_media(mut app.windows[0].sh)
+            let _ = app.frame.panes.try_remove(i)
+            drop_question(mut app, id)
+        }
+    }
+    open_workspace(mut app, shells, exon.workspaces.MAIN, now)
+}
+
+/// Takes a pane that ended out of sight off its shelf.
+priv fn leave_shelf(mut app: App, pane: u64) {
+    for s in 0..app.frame.shelves.len() {
+        for t in 0..app.frame.shelves[s].tabs.len() {
+            if !app.frame.shelves[s].tabs[t].tree.contains(pane) { continue }
+            if app.frame.shelves[s].tabs[t].tree.remove(pane) { return }
+            let _ = app.frame.shelves[s].tabs.try_remove(t)
+            let left = app.frame.shelves[s].tabs.len()
+            if left == 0 {
+                let _ = app.frame.shelves.try_remove(s)
+            } else {
+                if app.frame.shelves[s].active > t { app.frame.shelves[s].active -= 1 }
+                app.frame.shelves[s].active = std.num.min(app.frame.shelves[s].active, left - 1)
+            }
+            return
+        }
+    }
+}
+
+/// A workspace that still runs, to go to when the one on screen has nothing left.
+priv fn running_shelf(app: App) -> Option<str> {
+    let found: Option<str> = .None
+    for s in app.frame.shelves { if !s.tabs.is_empty() && (found is .None || s.name == exon.workspaces.MAIN) { found = .Some(s.name.clone()) } }
+    found
+}
+
+/// Saves a workspace for a folder and opens it. Answers what went wrong, if anything did.
+priv fn save_workspace(mut app: App, shells: view Shells, name: str, folder: str, now: u64) -> Option<str>
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let made: Option<exon.workspaces.Workspace> = try { .Some(exon.workspaces.Workspace.new(name, short_cwd(folder, app.home.dir))?) } catch { exon.workspaces.Refused { message } => return .Some(message) }
+    let .Some(w) = made else { return .None }
+    if app.frame.workspace_of(name) is .Some(_) { return .Some("there already is a workspace called $name") }
+    let path = app.home.workspaces_file.clone()
+    if edit_file(path, .Workspace { workspace: w.clone() }) is .Some(trouble) { return .Some(trouble) }
+    app.frame.workspaces = read_workspaces(app.home.workspaces_file)
+    open_workspace(mut app, shells, name, now)
+    .None
+}
+
+priv fn read_workspaces(path: str) -> Vec<exon.workspaces.Workspace> needs { std.sys.Fs } { exon.workspaces.parse(read_text(path) ?? "").workspaces }

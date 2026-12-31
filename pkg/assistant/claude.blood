@@ -1,0 +1,71 @@
+/// How Claude Code is asked and answers, through its `-p` mode. One process holds the conversation:
+/// each question is a line of JSON on its input, and the answer comes back in pieces.
+namespace exon.assistant
+
+/// Claude Code with everything switched off but the conversation: no tools, so it can't read, change
+/// or run anything here; none of the person's or a folder's own instructions, hooks and servers; and
+/// nothing kept on disk.
+pub fn claude_args(instructions: str, model: str) -> Vec<str> {
+    let args: Vec<str> = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose"
+        "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence"
+        // Help at a prompt should come at once; this is not a job that needs long thought.
+        "--effort", "low", "--system-prompt", instructions.clone()
+    ]
+    if !model.is_empty() {
+        args.push("--model")
+        args.push(model.clone())
+    }
+    args
+}
+
+/// Variables that would make Claude Code think it runs inside another session.
+pub fn is_claude_variable(entry: str) -> bool { ["CLAUDECODE=", "CLAUDE_CODE_ENTRYPOINT=", "CLAUDE_CODE_SSE_PORT=", "CLAUDE_CODE_SESSION_ID=", "AI_AGENT="].any({ v => entry.starts_with(v) }) }
+
+/// A question as Claude Code reads it.
+pub fn claude_line(message: str) -> str { "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${std.json.encode(message)}}}\n" }
+
+@derive(Eq, Show)
+pub enum Event {
+    /// The next piece of the answer.
+    Text { text: str }
+    /// The answer is complete.
+    Done
+    /// There is no answer, with the reason.
+    Failed { why: str }
+    /// It will be tried again: the service is busy or the connection is gone.
+    Waiting { seconds: u64 }
+    /// Nothing to show.
+    Other
+}
+
+pub fn read_claude(line: str) -> Event {
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(line).view_of())
+        match c.str_or("type", "")? {
+            "stream_event" => {
+                let event = c.field("event")?
+                if event.str_or("type", "")? != "content_block_delta" { return .Other }
+                let delta = event.field("delta")?
+                if delta.str_or("type", "")? == "text_delta" { .Text { text: delta.str_or("text", "")? } } else { .Other }
+            }
+            "result" => {
+                if !c.bool_or("is_error", false)? && c.str_or("subtype", "")? == "success" { return .Done }
+                let why = c.str_or("result", "")?
+                .Failed { why: if why.trim().is_empty() { "Claude Code gave no answer" } else { claude_trouble(why) } }
+            }
+            "system" => if c.str_or("subtype", "")? == "api_retry" { .Waiting { seconds: c.u64_or("retry_delay_ms", 0)? / 1_000 + 1 } } else { .Other }
+            _ => .Other
+        }
+    } catch { std.json.Bad { .. } => .Other }
+}
+
+/// What to do about the troubles people meet, after Claude Code's own words.
+priv fn claude_trouble(why: str) -> str {
+    let said = exon.page.clean(why.replace("\n", " ")).trim()
+    let lower = std.text.ascii_lower_str(said)
+    if lower.contains("/login") || lower.contains("not logged in") || lower.contains("authentication") || lower.contains("oauth") {
+        return "Claude Code is not signed in. Start `claude`, type /login, then ask again. ($said)"
+    }
+    said
+}

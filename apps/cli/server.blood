@@ -63,36 +63,14 @@ priv fn list_servers(paths: Paths) needs { std.sys.Fs, std.sys.Stdio } fails { R
 }
 
 priv fn add_server(paths: Paths, args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
-    let words: Vec<str> = []
-    let key = ""
-    let through = ""
-    let about = ""
-    let check = true
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i].clone()
-        i += 1
-        if a == "--no-check" {
-            check = false
-            continue
-        }
-        if !a.starts_with("--") {
-            words.push(a)
-            continue
-        }
-        if i >= args.len() { fail Refusal { message: "`$a` needs a value" } }
-        let value = args[i].clone()
-        i += 1
-        match a {
-            "--key" => key = value
-            "--through" => through = value
-            "--about" => about = value
-            _ => fail Refusal { message: "unknown option `$a`" }
-        }
-    }
+    let a = Args.read(args, ["--no-check"], ["--key", "--through", "--about"])?
+    let words = a.words.clone()
     if words.len() != 2 { fail Refusal { message: "it needs a name and an address, for example: exon server add web01 me@10.0.0.5" } }
     let s = try {
-        let made = exon.servers.Server { key, through, about, check, ..exon.servers.Server.new(words[0], exon.servers.Address.parse(words[1])?)? }
+        let made = exon.servers.Server {
+            key: a.value("--key"), through: a.value("--through"), about: a.value("--about"), check: !a.has("--no-check")
+            ..exon.servers.Server.new(words[0], exon.servers.Address.parse(words[1])?)?
+        }
         made.check_details()?
         made
     } catch { exon.servers.Refused { message } => fail Refusal { message: "can't save `${words[0]}`: $message" } }

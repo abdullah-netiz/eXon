@@ -1,0 +1,170 @@
+/// A workspace: a project with its own tabs, and the file they live in.
+///
+/// ```toml
+/// [shop]
+/// folder = "~/work/shop"
+/// about = "Web shop"
+/// tabs = [["npm run dev", "git status"], ["exon server connect web01"]]
+/// ```
+///
+/// `tabs` says what to start when the workspace is opened: a list for each tab, with a command for each
+/// of its panes. One bad entry never takes the others down.
+namespace exon.workspaces
+
+/// The tabs that belong to no project.
+pub const MAIN: str = "main"
+
+@derive(Eq, Show)
+pub struct Refused { pub message: str }
+
+@derive(Eq, Show)
+pub struct Workspace {
+    pub name: str
+    /// As written, so it may start with `~`.
+    pub folder: str
+    pub about: str
+    /// The commands of each pane of each tab. An empty one is a plain shell.
+    pub tabs: Vec<Vec<str>>
+}
+
+@derive(Eq, Show)
+pub struct Problem {
+    pub name: str
+    pub message: str
+}
+
+pub struct Book {
+    pub workspaces: Vec<Workspace>
+    pub problems: Vec<Problem>
+}
+
+priv const MOST_TABS: u64 = 12
+priv const MOST_PANES: u64 = 6
+
+pub fn name_problem(name: str) -> Option<str> {
+    if name.is_empty() || name.len() > 32 { return .Some("a name needs 1 to 32 characters") }
+    if name == MAIN { return .Some("`main` is for the tabs that belong to no project") }
+    for i in 0..name.len() { if !(std.text.is_ascii_alnum(name.byte(i)) || i > 0 && (name.byte(i) == '-' || name.byte(i) == '_' || name.byte(i) == '.')) { return .Some("a name uses letters, digits, - _ and . and starts with a letter or digit") } }
+    .None
+}
+
+pub fn Workspace.new(name: str, folder: str) -> Workspace fails { Refused } {
+    let w = Workspace { name: name.clone(), folder: folder.trim(), about: "", tabs: [] }
+    w.check()?
+    w
+}
+
+pub fn Workspace.check(w: Workspace) fails { Refused } {
+    if name_problem(w.name) is .Some(message) { fail Refused { message } }
+    if !(w.folder.starts_with("/") || w.folder == "~" || w.folder.starts_with("~/")) { fail Refused { message: "the folder must be a whole path, such as ~/work/shop" } }
+    if w.tabs.len() > MOST_TABS { fail Refused { message: "at most $MOST_TABS tabs" } }
+    for t in w.tabs {
+        if t.len() > MOST_PANES { fail Refused { message: "at most $MOST_PANES panes in a tab" } }
+        for c in t { if c.contains("\n") { fail Refused { message: "a command must be one line" } } }
+    }
+}
+
+/// A name to suggest for a folder: its own, as far as a name can hold it.
+pub fn suggest_name(folder: str) -> str {
+    let parts = [p.clone() for p in folder.split("/") if !p.is_empty()]
+    if parts.is_empty() { return "" }
+    let out = ""
+    for c in parts[parts.len() - 1].chars() {
+        let good = c < 128 && std.text.is_ascii_alnum(c.to_u8()) || !out.is_empty() && (c == '-' || c == '_' || c == '.')
+        if good { std.text.push_scalar(mut out, c) } else if !out.is_empty() && !out.ends_with("-") { out.push("-") }
+        if out.len() == 32 { break }
+    }
+    while out.ends_with("-") || out.ends_with(".") { out = out[0..out.len() - 1].clone() }
+    if name_problem(out) is .None { out } else { "" }
+}
+
+pub fn Book.find(b: Book, name: str) -> Option<Workspace> {
+    for w in b.workspaces { if w.name == name { return .Some(w.clone()) } }
+    .None
+}
+
+/// The folder with `~` written out.
+pub fn Workspace.path(w: Workspace, home: str) -> str {
+    if w.folder == "~" { home.clone() } else if w.folder.starts_with("~/") { "$home/${w.folder[2..w.folder.len()]}" } else { w.folder.clone() }
+}
+
+pub fn parse(text: str) -> Book {
+    let book = Book { workspaces: [], problems: [] }
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => {
+            book.problems.push(Problem { name: "", message: "line $line: $msg" })
+            return book
+        }
+    }
+    let .Table(entries) = doc else { return book }
+    for e in entries { try { book.workspaces.push(read_workspace(e.key, e.value)?) } catch { Refused { message } => book.problems.push(Problem { name: e.key.clone(), message }) } }
+    book
+}
+
+priv fn read_workspace(name: str, value: toml.Value) -> Workspace fails { Refused } {
+    let .Table(fields) = value else { fail Refused { message: "expected a [$name] section" } }
+    let w = Workspace { name: name.clone(), folder: "~", about: "", tabs: [] }
+    for f in fields {
+        match f.key {
+            "folder" => w.folder = text_of(f.value, "folder")?
+            "about" => w.about = text_of(f.value, "about")?
+            "tabs" => {
+                let .Array(tabs) = f.value else { fail Refused { message: TABS_HINT } }
+                for t in tabs {
+                    // One command alone is a tab with one pane.
+                    if t is .Str(command) {
+                        w.tabs.push([command.clone()])
+                        continue
+                    }
+                    let .Array(panes) = t else { fail Refused { message: TABS_HINT } }
+                    let commands: Vec<str> = []
+                    for p in panes { commands.push(text_of(p, "tabs")?) }
+                    if commands.is_empty() { commands.push("") }
+                    w.tabs.push(commands)
+                }
+            }
+            _ => fail Refused { message: "unknown setting `${f.key}`" }
+        }
+    }
+    w.check()?
+    w
+}
+
+priv const TABS_HINT: str = "`tabs` is a list of tabs, each with the commands of its panes: [[\"npm run dev\", \"git status\"], [\"htop\"]]"
+
+priv fn text_of(v: toml.Value, what: str) -> str fails { Refused } {
+    let .Str(s) = v else { fail Refused { message: if what == "tabs" { TABS_HINT.clone() } else { "`$what` must be text in quotes" } } }
+    s.clone()
+}
+
+/// Adds or replaces one, leaving every other line and comment as it was.
+pub fn upsert(text: str, w: Workspace) -> str fails { toml.EditError } {
+    let out = remove(text, w.name)?.trim()
+    if out.is_empty() { out = HEADER.trim() }
+    out.push("\n\n")
+    out.push(render(w))
+    out
+}
+
+pub fn remove(text: str, name: str) -> str fails { toml.EditError } { toml.delete_path_with(text, toml.format_toml_string(name), true, toml.Spec.V1_1)? }
+
+pub const HEADER: str = """
+# Your workspaces: projects that keep their own tabs. Open one from the palette, or click its name at
+# the top of EXON. Its programs go on while you work in another.
+#
+# folder = "~/work/shop"       new tabs start here
+# about = "what it is"
+# tabs = [["npm run dev", "git status"], ["htop"]]
+#                              what to start when you open it: a list for each tab, a command for each pane
+"""
+
+pub fn render(w: Workspace) -> str {
+    let name = if w.name.contains(".") { toml.format_toml_string(w.name) } else { w.name }
+    let out = "[$name]\nfolder = ${toml.format_toml_string(w.folder)}\n"
+    if !w.about.is_empty() { out.push("about = ${toml.format_toml_string(w.about)}\n") }
+    if !w.tabs.is_empty() {
+        let tabs = ["[${std.text.join([toml.format_toml_string(c) for c in t], ", ")}]" for t in w.tabs]
+        out.push("tabs = [${std.text.join(tabs, ", ")}]\n")
+    }
+    out
+}

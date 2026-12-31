@@ -1,0 +1,10 @@
+/// `exon.workspaces`: the projects a person works on, and the file they live in. Pure.
+Package {
+    name: "exon.workspaces"
+    caps: []
+    deps: [Dep { name: "toml", source: .Blood }]
+    batches: [
+        Batch { name: "exon.workspaces", include: ["pkg/workspaces/*.blood"], exclude: ["pkg/workspaces/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/workspaces/*_tests.blood"] }
+    ]
+}

@@ -1,0 +1,11 @@
+/// `exon.assistant`: what is asked, what is kept back, and how an answer is read. Pure: running the
+/// program that answers is up to the command line.
+Package {
+    name: "exon.assistant"
+    caps: []
+    deps: [Dep { name: "exon.page", caps: [] }]
+    batches: [
+        Batch { name: "exon.assistant", include: ["pkg/assistant/*.blood"], exclude: ["pkg/assistant/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/assistant/*_tests.blood"] }
+    ]
+}

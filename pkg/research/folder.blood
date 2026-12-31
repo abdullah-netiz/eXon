@@ -1,0 +1,16 @@
+/// Where a case is kept. One folder holds everything about it, so it can be copied, encrypted or
+/// deleted as a whole.
+namespace exon.research
+
+@derive(Eq, Show)
+pub struct Folder { pub path: str }
+
+/// `cases` is the folder of all cases.
+pub fn Folder.of(cases: str, name: str) -> Folder { Folder { path: std.path.join(cases, name) } }
+
+pub fn Folder.case_file(f: Folder) -> str { std.path.join(f.path, "case.toml") }
+pub fn Folder.findings_file(f: Folder) -> str { std.path.join(f.path, "findings.toml") }
+pub fn Folder.runs_file(f: Folder) -> str { std.path.join(f.path, "runs.jsonl") }
+pub fn Folder.report_file(f: Folder) -> str { std.path.join(f.path, "report.md") }
+/// What each run showed, one file per run.
+pub fn Folder.results(f: Folder) -> str { std.path.join(f.path, "results") }

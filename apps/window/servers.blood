@@ -112,6 +112,15 @@ pub fn Frame.connections(f: Frame, name: str) -> u64 {
 @derive(Copy, Eq, Show)
 pub enum Tone { Quiet, Good, Bad, Live }
 
+priv fn tone_color(p: exon.theme.Palette, tone: Tone) -> exon.theme.Rgb {
+    match tone {
+        .Quiet => p.text_faint
+        .Good => p.ok
+        .Bad => p.danger
+        .Live => p.accent
+    }
+}
+
 /// What the panel says about a server.
 pub fn Frame.server_state(f: Frame, s: exon.servers.Server) -> (str, Tone) {
     let open = f.connections(s.name)
@@ -141,12 +150,7 @@ priv fn servers_panel(f: Frame, r: ui.Rect, mut v: ui.View<Msg>) {
     for s in f.servers {
         if y + ROW > r.y + r.h { return }
         let (note, tone) = f.server_state(s)
-        let color = match tone {
-            .Quiet => p.text_faint
-            .Good => p.ok
-            .Bad => p.danger
-            .Live => p.accent
-        }
+        let color = tone_color(p, tone)
         // Filled when it is up, an outline otherwise, so that color is not the only sign.
         let dot = ui.Rect.new(r.x, y + 4.0, 7.0, 7.0)
         if tone is .Good | .Live { fill(mut v, dot.x, dot.y, dot.w, dot.h, color, 1.0) } else { outline(mut v, dot, color) }

@@ -1,0 +1,307 @@
+/// Cases from the command line: what may be tested, until when, and what has been done so far.
+namespace exon.cli
+
+pub fn case_command(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let verb = if args.len() > 0 { args[0].clone() } else { "status" }
+    let rest = if args.len() > 0 { args[1..args.len()] } else { args }
+    let paths = locate()?
+    match verb {
+        "status" => case_status(paths)?
+        "list" => list_cases(paths)?
+        "new" => new_case(paths, rest)?
+        "use" => {
+            let name = only_case(rest, "use")?
+            let _ = read_case(paths, name)?
+            set_current(paths, name)?
+            case_status(paths)?
+        }
+        "close" => {
+            if current_name(paths)?.is_empty() { fail Refusal { message: "no case is open" } }
+            set_current(paths, "")?
+            say("Closed. Its folder stays as it is.")?
+        }
+        "allow" | "exclude" => change_rules(paths, verb, rest)?
+        "check" => {
+            if rest.len() == 0 { fail Refusal { message: "`case check` needs a target, for example: exon case check www.example.com" } }
+            for text in rest {
+                let target = target_of(text)?
+                let _ = permit(paths, target, "")?
+                say("${target.text()}: allowed")?
+            }
+        }
+        "runs" => list_runs(paths)?
+        "show" => show_run(paths, rest)?
+        "search" => search_results(paths, rest)?
+        "edit" => {
+            let file = must_have_case(paths)?.folder.case_file()
+            open_editor(file)?
+            let _ = must_have_case(paths)?
+            say("The case is fine.")?
+        }
+        "path" => say(must_have_case(paths)?.folder.path)?
+        _ => fail Refusal { message: "unknown command `case $verb`. Try `exon help case`." }
+    }
+    0
+}
+
+/// A case with the folder it lives in.
+pub struct OpenCase {
+    pub case: exon.research.Case
+    pub folder: exon.research.Folder
+}
+
+pub fn today() -> std.time.Date needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    try { std.time.local(now)?.date } catch { std.sys.IoError { .. } => std.time.utc(now).date }
+}
+
+pub fn current_name(paths: Paths) -> str needs { std.sys.Fs } fails { Refusal } { read_text_file(paths.current_case)?.trim() }
+
+priv fn set_current(paths: Paths, name: str) needs { std.sys.Fs } fails { Refusal } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(paths.current_case) ?? "/")?
+        std.sys.Fs.write_atomic(paths.current_case, std.bytes.of_str("$name\n").view_of())?
+    } catch { std.sys.IoError { kind, path } => fail Refusal { message: "can't write $path: ${describe(kind)}" } }
+}
+
+priv fn read_case(paths: Paths, name: str) -> OpenCase needs { std.sys.Fs } fails { Refusal } {
+    // The name becomes part of a path.
+    if exon.research.case_name_problem(name) is .Some(message) { fail Refusal { message: "`$name` can't be a case: $message" } }
+    let folder = exon.research.Folder.of(paths.cases, name)
+    let text = read_text_file(folder.case_file())?
+    if text.is_empty() { fail Refusal { message: "no case `$name`. Try `exon case list`." } }
+    let case = try { exon.research.Case.read(name, text)? } catch { exon.research.Refused { message } => fail Refusal { message: "${folder.case_file()}: $message" } }
+    OpenCase { case, folder }
+}
+
+/// The open case, if there is one. A case that can't be read stops everything: going on without it
+/// would mean working without its rules.
+pub fn open_case(paths: Paths) -> Option<OpenCase> needs { std.sys.Fs } fails { Refusal } {
+    let name = current_name(paths)?
+    if name.is_empty() { .None } else { .Some(read_case(paths, name)?) }
+}
+
+pub fn must_have_case(paths: Paths) -> OpenCase needs { std.sys.Fs } fails { Refusal } {
+    if open_case(paths)? is .Some(c) { return c.clone() }
+    fail Refusal { message: "no case is open. Start one with `exon case new`, or open one with `exon case use NAME`." }
+}
+
+pub fn target_of(text: str) -> exon.research.Target fails { Refusal } {
+    try { exon.research.Target.parse(text)? } catch { exon.research.Refused { message } => fail Refusal { message } }
+}
+
+priv fn only_case(args: [str], verb: str) -> str fails { Refusal } {
+    if args.len() != 1 { fail Refusal { message: "`case $verb` needs one case name" } }
+    args[0].clone()
+}
+
+priv fn case_status(paths: Paths) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
+    let .Some(open) = open_case(paths)? else {
+        say("No case is open. A case says what you may test and until when.\n\n  exon case new          start one; it asks what it needs\n  exon case list         see the ones you have")?
+        return
+    }
+    let c = open.case.clone()
+    let page = exon.page.Page.new()
+    let day = today()
+    page.lines.push([exon.page.span(.Strong, c.name), exon.page.span(if c.is_open(day) { .Good } else { .Bad }, "  ${c.time_left(day)}"), exon.page.span(.Faint, "  ${c.about}")])
+    let rows: Vec<Vec<exon.page.Span>> = [[exon.page.span(.Faint, "allowed"), exon.page.span(.Plain, std.text.join([r.text() for r in c.allow], ", "))]]
+    if !c.exclude.is_empty() { rows.push([exon.page.span(.Faint, "excluded"), exon.page.span(.Plain, std.text.join([r.text() for r in c.exclude], ", "))]) }
+    rows.push([exon.page.span(.Faint, "permission"), if c.permission.is_empty() { exon.page.span(.Warn, "not recorded; add it with exon case edit") } else { exon.page.span(.Plain, c.permission) }])
+    let runs = exon.research.read_runs(read_text_file(open.folder.runs_file())?)
+    let findings = exon.research.read_findings(read_text_file(open.folder.findings_file())?).list
+    let serious = exon.research.tally(findings)
+    rows.push([exon.page.span(.Faint, "runs"), exon.page.span(.Plain, "${runs.len()}")])
+    rows.push([exon.page.span(.Faint, "findings"), exon.page.span(.Plain, if serious.is_empty() { "none open" } else { "$serious open" })])
+    page.table(rows)
+    show_page(page)?
+}
+
+priv fn list_cases(paths: Paths) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
+    let entries = try { std.sys.Fs.list(paths.cases)? } catch { std.sys.IoError { kind, path } => if kind is .NotFound { [] } else { fail Refusal { message: "can't read $path: ${describe(kind)}" } } }
+    let current = current_name(paths)?
+    let rows: Vec<Vec<exon.page.Span>> = []
+    for e in entries {
+        if !(e.kind is .Dir) { continue }
+        let read: Result<OpenCase, Refusal> = try { .Ok(read_case(paths, e.name)?) } catch { r => .Err(r) }
+        let mark = exon.page.span(.Good, if e.name == current { "open" } else { "" })
+        match read {
+            .Ok(o) => rows.push([mark, exon.page.span(.Strong, e.name), exon.page.span(.Plain, o.case.time_left(today())), exon.page.span(.Faint, o.case.about)])
+            .Err(r) => rows.push([mark, exon.page.span(.Strong, e.name), exon.page.span(.Bad, r.message)])
+        }
+    }
+    if rows.is_empty() { say("No cases yet. Start one with: exon case new")? } else {
+        let page = exon.page.Page.new()
+        page.table(rows)
+        show_page(page)?
+    }
+}
+
+priv fn new_case(paths: Paths, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
+    let a = Args.read(args, [], ["--allow", "--exclude", "--from", "--until", "--permission", "--about"])?
+    if a.words.len() > 1 { fail Refusal { message: "a case has one name; put targets after --allow" } }
+    let name = if a.words.is_empty() { "" } else { a.words[0].clone() }
+    let allow = a.all("--allow")
+    let exclude = a.all("--exclude")
+    let until = a.value("--until")
+    let permission = a.value("--permission")
+    if name.is_empty() || allow.is_empty() || until.is_empty() {
+        if !std.sys.Stdio.is_tty(0) { fail Refusal { message: "it needs a name, targets and a last day, for example: exon case new acme --allow '*.example.com' --until 30d" } }
+        let input = Input.new()
+        if name.is_empty() { name = ask(mut input, .Name, paths)? }
+        if allow.is_empty() { allow = words_of(ask(mut input, .Allow, paths)?) }
+        if exclude.is_empty() { exclude = words_of(ask(mut input, .Exclude, paths)?) }
+        if until.is_empty() { until = ask(mut input, .Until, paths)? }
+        if permission.is_empty() { permission = ask(mut input, .Permission, paths)? }
+    }
+    let day = today()
+    let c = try {
+        let made = exon.research.Case {
+            name: name.clone(), about: exon.page.clean(a.value("--about")), permission: exon.page.clean(permission)
+            allow: [], exclude: [], from: if a.value("--from").is_empty() { .None } else { .Some(exon.research.read_day(a.value("--from"), day)?) }, until: exon.research.read_day(until, day)?
+        }
+        for text in allow { made.allow.push(exon.research.read_allowed(text)?) }
+        for text in exclude { made.exclude.push(exon.research.Rule.parse(text)?) }
+        made.check()?
+        made
+    } catch { exon.research.Refused { message } => fail Refusal { message: "can't start this case: $message" } }
+    let folder = exon.research.Folder.of(paths.cases, name)
+    if std.sys.Fs.exists(folder.path)? { fail Refusal { message: "there already is a case `$name`. Open it with: exon case use $name" } }
+    // Results are confidential, so only this user may look into the folder of all cases.
+    let private = std.sys.command("mkdir")
+    private.args = ["-p", "-m", "700", "--", paths.cases.clone()]
+    try { let _ = std.sys.Process.run(private)? } catch { std.sys.Nonzero { .. } | std.sys.IoError { .. } => fail Refusal { message: "can't make the folder ${paths.cases}" } }
+    std.sys.Fs.make_dir_all(folder.results())?
+    std.sys.Fs.write_atomic(folder.case_file(), std.bytes.of_str(c.render()).view_of())?
+    set_current(paths, name)?
+    say("Case $name is open. EXON's modules now work on what it allows, and write down every run.\n")?
+    case_status(paths)?
+}
+
+@derive(Copy, Eq)
+priv enum Asked { Name, Allow, Exclude, Until, Permission }
+
+priv fn Asked.question(a: Asked) -> str {
+    match a {
+        .Name => "Name of the case, for example acme-web"
+        .Allow => "What may you test? For example: example.com *.example.com 10.0.0.0/24"
+        .Exclude => "Anything in there to leave alone? Enter for nothing"
+        .Until => "Until when? A date like 2027-02-15, or 30d"
+        .Permission => "Who allowed it, and how? This goes into the report"
+    }
+}
+
+/// Asks until the answer can be used, so that a slip doesn't cost the answers before it.
+priv fn ask(mut input: Input, asked: Asked, paths: Paths) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    while true {
+        std.sys.Stdio.write_out("${asked.question()}\n> ")?
+        let .Some(line) = input.line()? else { break }
+        let answer = line.trim()
+        let trouble = trouble_with(asked, answer, paths)?
+        if trouble.is_empty() { return answer }
+        say("  $trouble")?
+    }
+    fail Refusal { message: "no case was started" }
+}
+
+priv fn trouble_with(asked: Asked, answer: str, paths: Paths) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if asked is .Name {
+        if exon.research.case_name_problem(answer) is .Some(message) { return message }
+        return if std.sys.Fs.exists(exon.research.Folder.of(paths.cases, answer).path)? { "there already is a case with this name" } else { "" }
+    }
+    if asked is .Allow && answer.is_empty() { return "it needs at least one target" }
+    let day = today()
+    try {
+        if asked is .Allow { for w in words_of(answer) { let _ = exon.research.read_allowed(w)? } }
+        if asked is .Exclude { for w in words_of(answer) { let _ = exon.research.Rule.parse(w)? } }
+        if asked is .Until && exon.research.read_day(answer, day)? < day { return "that day is over" }
+        ""
+    } catch { exon.research.Refused { message } => message }
+}
+
+priv fn words_of(text: str) -> Vec<str> { [w.clone() for w in text.replace(",", " ").split(" ") if !w.is_empty()] }
+
+priv fn change_rules(paths: Paths, field: str, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
+    if args.len() == 0 { fail Refusal { message: "`case $field` needs a target, for example: exon case $field 10.0.0.0/24" } }
+    let open = must_have_case(paths)?
+    let file = open.folder.case_file()
+    try {
+        std.sys.Fs.with_lock("$file.lock", .Exclusive) { () -> () =>
+            let c = read_case(paths, open.case.name)?.case
+            let rules = if field == "allow" { c.allow.clone() } else { c.exclude.clone() }
+            for text in args {
+                let rule = exon.research.Rule.parse(text)?
+                if !rules.contains(rule) { rules.push(rule) }
+            }
+            let next = toml.set_value(read_text_file(file)?, field, exon.research.render_rules(rules))?
+            let _ = exon.research.Case.read(c.name, next)?
+            std.sys.Fs.write_atomic(file, std.bytes.of_str(next).view_of())?
+        }?
+    } catch {
+        exon.research.Refused { message } => fail Refusal { message }
+        std.sys.IoError { kind, path } => fail Refusal { message: "can't write $path: ${describe(kind)}" }
+        toml.EditError.Parse { .. } | toml.EditError.NotFound { .. } | toml.EditError.Conflict { .. } => fail Refusal { message: "can't change $file. Edit it with: exon case edit" }
+        Refusal { message } => fail Refusal { message }
+    }
+    case_status(paths)?
+}
+
+priv fn list_runs(paths: Paths) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
+    let runs = exon.research.read_runs(read_text_file(must_have_case(paths)?.folder.runs_file())?)
+    if runs.is_empty() {
+        say("No runs yet.")?
+        return
+    }
+    let page = exon.page.Page.new()
+    page.table([[
+        exon.page.span(.Strong, "${r.number}"), exon.page.span(.Faint, local_time(r.at)), exon.page.span(.Good, r.module), exon.page.span(.Plain, r.target)
+        exon.page.span(if r.refused { .Bad } else { .Plain }, exon.page.short(r.state(), 90))
+    ] for r in runs])
+    show_page(page)?
+}
+
+/// `2027-01-20 15:04` on this computer's clock.
+pub fn local_time(at: str) -> str needs { std.sys.Clock } {
+    try {
+        let t = std.time.local(std.time.parse_rfc3339(at)?)?
+        std.time.format_civil(t, "%Y-%m-%d %H:%M")
+    } catch { std.Malformed { .. } | std.sys.IoError { .. } => at.clone() }
+}
+
+/// The files of a run, whatever their kind.
+priv fn files_of_run(folder: exon.research.Folder, number: u64) -> Vec<str> needs { std.sys.Fs } {
+    let start = exon.research.file_stem(number, "")
+    let entries = std.sys.Fs.list(folder.results()) ?? []
+    [std.path.join(folder.results(), e.name) for e in entries if e.name.starts_with(start)]
+}
+
+priv fn show_run(paths: Paths, args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let number = if args.len() == 1 { std.num.parse_u64(args[0]) ?? 0 } else { 0 }
+    if number == 0 { fail Refusal { message: "`case show` needs the number of a run. `exon case runs` lists them." } }
+    let files = files_of_run(must_have_case(paths)?.folder, number)
+    if files.is_empty() { fail Refusal { message: "run $number has no saved result" } }
+    for f in files { if f.ends_with(".txt") { std.sys.Stdio.write_out(read_text_file(f)?)? } else { say("also: $f")? } }
+}
+
+/// Finds text in what every run of the case showed.
+priv fn search_results(paths: Paths, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
+    let what = std.text.ascii_lower_str(std.text.join([w.clone() for w in args], " "))
+    if what.is_empty() { fail Refusal { message: "search for what? For example: exon case search nginx" } }
+    let folder = must_have_case(paths)?.folder
+    let rows: Vec<Vec<exon.page.Span>> = []
+    for r in exon.research.read_runs(read_text_file(folder.runs_file())?) {
+        for f in files_of_run(folder, r.number) {
+            if !f.ends_with(".txt") { continue }
+            for line in read_text_file(f)?.lines() {
+                if std.text.ascii_lower_str(line).contains(what) {
+                    rows.push([exon.page.span(.Strong, "${r.number}"), exon.page.span(.Good, r.module), exon.page.span(.Faint, r.target), exon.page.span(.Plain, exon.page.short(line.trim(), 120))])
+                }
+            }
+        }
+    }
+    if rows.is_empty() { fail Refusal { message: "nothing in this case's results has `$what`" } }
+    let page = exon.page.Page.new()
+    page.table(rows)
+    show_page(page)?
+}

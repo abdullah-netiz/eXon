@@ -61,7 +61,7 @@ priv fn sample_frame(w: f32, tabs: u64) -> Frame {
     }
     Frame {
         w, h: 800.0, focused: true, palette: exon.theme.Palette.default(), clock: "", date: "", vitals: Vitals.empty()
-        panes: move panes, tabs: move list, active: 0, home: "/home/me", keywords: [], servers: [], seen: [], panels: true, popped: []
+        panes: move panes, tabs: move list, active: 0, workspace: "main", shelves: [], workspaces: [], home: "/home/me", keywords: [], servers: [], seen: [], research: CaseView.none(), panels: true, popped: []
         settings: exon.settings.Settings.usual(), problem: "", hint: "", commands: .None
         boot: exon.boot.Boot.start(.Off, 0, 0).frame(0)
     }
@@ -81,7 +81,7 @@ test "side panels step aside in a narrow window" {
     let wide = sample_frame(1360.0, 1)
     let narrow = sample_frame(700.0, 1)
     assert wide.shows_panels() && !narrow.shows_panels()
-    assert narrow.slots().is_empty() && wide.slots().len() == 8
+    assert narrow.slots().is_empty() && wide.slots().len() == 9
     assert narrow.workspace().w > 660.0
     assert wide.workspace().w > 800.0
 }
@@ -108,7 +108,8 @@ test "popping out every panel of a dock gives the terminal its space" {
     let f = sample_frame(1360.0, 1)
     let before = f.workspace().w
     f.popped.push(.Network)
-    assert f.workspace().w == before && f.slots().len() == 7
+    assert f.workspace().w == before && f.slots().len() == 8
+    f.popped.push(.Research)
     f.popped.push(.Servers)
     f.popped.push(.Keywords)
     assert f.workspace().w == before + RIGHT + GAP
@@ -147,7 +148,7 @@ test "a session comes back as it was" {
     f.tabs[0].tree.focus(2)
     // A terminal in a window of its own.
     f.panes.push(pane(9, "/work/9"))
-    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [] }
+    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [], workspace: .None, others: .None }
     assert s == f.session() && s.tabs.len() == 2
     let tree = s.tabs[0].tree(50) ?? exon.layout.Tree.new(0)
     assert tree.panes() == [50, 51, 52] && tree.focused == 51
@@ -351,7 +352,7 @@ test "a pane says how its program ended, on one line" {
 test "a session remembers which server a pane was for" {
     let f = server_frame()
     f.panes[0].launch = .Server { name: "web" }
-    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [] }
+    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [], workspace: .None, others: .None }
     assert s.tabs[0].nodes[0].server == .Some("web")
     // Written before there were servers.
     let old = read_session("{\"version\":1,\"active\":0,\"tabs\":[{\"focused\":0,\"nodes\":[{\"kind\":\"pane\",\"share\":0,\"cwd\":\"/etc\"}]}]}")
@@ -383,4 +384,161 @@ test "effects are tried in the palette before they are kept" {
     assert f.effects().scanlines == 0.05 && f.effects().glow == 0.5
     f.commands = .None
     assert f.effects().scanlines == 0.0
+}
+
+priv const RUNS: str = "{\"run\":1,\"at\":\"2027-01-20T10:00:00Z\",\"event\":\"start\",\"module\":\"dns\",\"target\":\"lab.example\",\"command\":\"\",\"result\":\"\",\"notes\":[]}\n{\"run\":1,\"at\":\"\",\"event\":\"end\",\"module\":\"\",\"target\":\"\",\"command\":\"\",\"result\":\"3 records\",\"notes\":[]}\n{\"run\":2,\"at\":\"\",\"event\":\"refused\",\"module\":\"http\",\"target\":\"x.example\",\"command\":\"\",\"result\":\"no\",\"notes\":[]}\n{\"run\":3,\"at\":\"\",\"event\":\"start\",\"module\":\"ports\",\"target\":\"10.0.0.5\",\"command\":\"\",\"result\":\"\",\"notes\":[]}\n"
+
+test "the research panel sums up the open case" {
+    let day = std.time.parse_date("2027-01-20")?
+    let c = case_view("lab", CaseTexts { case: "allow = [\"lab.example\"]\nuntil = \"2027-01-30\"\n", findings: "[1]\ntitle = \"x\"\nseverity = \"high\"\n[2]\ntitle = \"y\"\nseverity = \"low\"\nstatus = \"fixed\"\n", runs: RUNS }, day)
+    assert c.time_left == "10 days left" && c.open && c.findings == "1 high" && c.serious
+    assert c.runs == [RunLine { text: "ports 10.0.0.5", tone: .Live }, RunLine { text: "http x.example", tone: .Bad }, RunLine { text: "dns lab.example", tone: .Good }]
+    let broken = case_view("lab", CaseTexts { case: "allow =", findings: "", runs: "" }, day)
+    assert !broken.open && broken.time_left.starts_with("can't be read")
+}
+
+test "the palette offers research and what fits the open case" {
+    let f = sample_frame(1360.0, 1)
+    let c = palette(f, "open ports")
+    assert c.chosen() is .Some(.Say(p)) && p.text == "exon ports " && c.note(.Say { phrase: p }, f) == "exon ports"
+    assert palette(f, "write the report").chosen() is .None
+    f.research = CaseView { name: "lab", cases: ["lab", "old", "-x; id"], ..CaseView.none() }
+    assert palette(f, "write the report").chosen() is .Some(.Say(p)) && p.text == "exon report\r"
+    assert [p.text.clone() for p in research_phrases(f.research) if p.text.contains("case use")] == ["exon case use old\r"]
+}
+
+test "a click on the research panel is found, its button first" {
+    let f = sample_frame(1360.0, 1)
+    for s in f.slots() {
+        if !(s.panel is .Research) { continue }
+        assert f.spot_at(s.rect.x + 5.0, s.rect.y + 5.0) is .Research
+        assert f.spot_at(s.rect.x + s.rect.w - 5.0, s.rect.y + 8.0) is .PopOut(_)
+    }
+}
+
+/// A pane that has shown `text`, as a shell with EXON's hook sends it.
+priv fn shown_pane(text: str) -> Pane {
+    let p = pane(1, "/home/me/work")
+    let actions: Vec<ui.terminal.PaneAction> = []
+    p.state.feed(text, 0, mut actions)
+    p
+}
+
+priv const PROMPT: str = "\x1b]133;A\x07$$ \x1b]133;B\x07"
+
+test "the last command is found with its output and status" {
+    let text = "${PROMPT}ls\r\n\x1b]133;C\x07old\r\n\x1b]133;D;0\x07${PROMPT}make all\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;2\x07${PROMPT}half typed"
+    let p = shown_pane(text)
+    assert last_moment(mut p, "/home/me") == exon.assistant.Moment { command: "make all", output: "one\ntwo", status: .Some(2), folder: "~/work" }
+    // Asking must not change what the person has selected.
+    assert p.state.term.selection() is .None
+}
+
+test "a command that still runs, or printed nothing, is found too" {
+    let running = shown_pane("${PROMPT}ping x\r\n\x1b]133;C\x07one\r\ntwo")
+    let m = last_moment(mut running, "/home/me")
+    assert m.command == "ping x" && m.output.trim() == "one\ntwo" && m.status is .None
+    let quiet = shown_pane("${PROMPT}true\r\n\x1b]133;C\x07\x1b]133;D;0\x07$PROMPT")
+    assert last_moment(mut quiet, "/home/me") == exon.assistant.Moment { command: "true", output: "", status: .Some(0), folder: "~/work" }
+}
+
+test "long commands and lines come back in one piece" {
+    let long = "echo ${"x".repeat(200)}"
+    let p = shown_pane("$PROMPT$long\r\n\x1b]133;C\x07${"y".repeat(100)}\r\n\x1b]133;D;0\x07$PROMPT")
+    let m = last_moment(mut p, "/home/me")
+    assert m.command == long && m.output == "y".repeat(100)
+}
+
+test "without marks the assistant sees the screen" {
+    let p = shown_pane("dash$$ foo\r\nfoo: not found\r\n")
+    let m = last_moment(mut p, "/home/me")
+    assert m.command == "" && m.output.contains("foo: not found") && m.status is .None
+}
+
+test "a picked command can't press Enter by itself" {
+    assert picked("ls -la\nrm -rf x\n") == "ls -la" && picked("a\x1b[201~\rb") == "a[201~b" && picked("x".repeat(3_000)) == ""
+}
+
+test "editors and conversations are not part of a session" {
+    let f = split_frame()
+    f.panes[1].launch = .Program { args: ["exon", "ask"] }
+    assert f.session().tabs[0].nodes.len() == 3
+    f.panes[2].launch = .Program { args: ["exon", "ask"] }
+    f.panes[0].launch = .Program { args: ["exon", "ask"] }
+    assert f.session().tabs.is_empty() && f.session().active == 0
+}
+
+test "the search starts from what is typed and not entered" {
+    let p = shown_pane("${PROMPT}git sta")
+    assert typed_so_far(mut p) == "git sta"
+    let running = shown_pane("${PROMPT}ping x\r\n\x1b]133;C\x07one")
+    assert typed_so_far(mut running) == ""
+    let empty = shown_pane("${PROMPT}ls\r\n\x1b]133;C\x07a\r\n\x1b]133;D;0\x07$PROMPT")
+    assert typed_so_far(mut empty) == ""
+    let server = shown_pane("${PROMPT}x")
+    server.launch = .Server { name: "web" }
+    assert typed_so_far(mut server) == ""
+}
+
+test "the history list fits its window and finds the line under a click" {
+    let hits = [Remembered { command: std.text.show(i), folder: "", ago: "", failed: false } for i in 0..40u64]
+    let r = Recall { origin: 1, query: "x", scope: .Everywhere, hits, selected: 0, known: 40, typed: false }
+    for h in [300.0f32, 500.0, 820.0] {
+        let f = sample_frame(700.0, 1)
+        f.h = h
+        let at = f.recall_rect(r)
+        assert at.y + at.h <= h && at.x >= 0.0 && at.x + at.w <= 700.0
+        assert f.recall_line_at(r, at.x + 5.0, at.y + PALETTE_HEAD + 1.0) == .Some(0) && f.recall_line_at(r, at.x + 5.0, at.y + 5.0) is .None
+    }
+    // One more line than hits: the one that asks the assistant.
+    r.step(false, 1)
+    assert r.selected == 40 && r.lines() == 41
+    r.step(true, 1)
+    assert r.selected == 0
+}
+
+/// `shop` on screen, `main` running behind it, and `blog` waiting since the last restart.
+priv fn busy_frame() -> Frame {
+    let f = sample_frame(1360.0, 1)
+    f.workspaces = exon.workspaces.parse("[shop]\nfolder = \"~/shop\"\nabout = \"Web shop\"\ntabs = [[\"htop\"]]\n[blog]\nfolder = \"~/blog\"\n[idle]\n").workspaces
+    f.panes.push(pane(7, "/work/7"))
+    f.workspace = "shop"
+    let left = SavedTab { focused: 0, nodes: [SavedNode { kind: "pane", share: 0.0, cwd: "/etc", server: .None }] }
+    f.shelves = [Shelf { name: "blog", tabs: [], active: 0, saved: [left] }, Shelf { name: "main", tabs: [Tab { id: 900, tree: exon.layout.Tree.new(7) }], active: 0, saved: [] }]
+    f
+}
+
+test "open workspaces are named at the top, where a click finds them" {
+    let f = busy_frame()
+    assert f.open_workspaces() == ["main", "shop", "blog"] && f.workspace_chips().len() == 3
+    for i in 0..3u64 {
+        let r = f.workspace_chips()[i].1
+        assert f.spot_at(r.x + 3.0, r.y + 3.0) == .Workspace { index: i } && r.y + r.h < BAR
+    }
+    assert sample_frame(1360.0, 1).workspace_chips().is_empty()
+    f.w = 420.0
+    for (_, r) in f.workspace_chips() { assert r.x + r.w <= 220.0 }
+}
+
+test "the palette knows every workspace and what ends when one is closed" {
+    let f = busy_frame()
+    assert palette(f, "workspace blog").chosen() == .Some(.OpenWorkspace { name: "blog" })
+    assert f.workspace_state("main") == "1 tab, running" && f.workspace_state("blog") == "1 tab" && f.workspace_state("idle") == ""
+    let c = Commands.open(f, f.settings)
+    assert c.choices.contains(.OpenWorkspace { name: "idle" }) && !c.choices.contains(.OpenWorkspace { name: "shop" }) && c.choices.contains(.StartTabs)
+    assert choice_line(f, .CloseWorkspace) == "Workspace shop: close it and end its 1 tab"
+    // The words that the shortcut fills in lead to another workspace, never to the end of this one.
+    assert palette(f, "workspace ").chosen() is .Some(.OpenWorkspace(_))
+    assert !Commands.open(sample_frame(1360.0, 1), exon.settings.Settings.usual()).choices.contains(.CloseWorkspace)
+}
+
+test "a session keeps every workspace" {
+    let f = busy_frame()
+    let empty = Session { version: 0, active: 0, tabs: [], workspace: .None, others: .None }
+    let s = read_session(std.json.encode(f.session())) ?? empty
+    assert s.workspace == .Some("shop") && s.tabs.len() == 1 && s.others is .Some(o) && [x.name.clone() for x in o] == ["blog", "main"]
+    assert s.others is .Some(o) && o[1].tabs[0].nodes[0].cwd == "/work/7" && o[0].tabs[0].nodes[0].cwd == "/etc"
+    // Written before there were workspaces.
+    let old = read_session("{\"version\":1,\"active\":0,\"tabs\":[]}") ?? empty
+    assert old.version == 1 && old.workspace is .None && old.others is .None
 }

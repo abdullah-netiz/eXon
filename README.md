@@ -1,110 +1,161 @@
 # EXON
 
-A Linux terminal emulator with a live system interface, written in [Blood](https://github.com/anomalyco/blood).
+**A cyberpunk terminal for Linux.** Real tabs, split panes and a live view of your machine around them, plus workspaces for
+your projects, a history you can search, an assistant that explains errors, your own command words, saved SSH servers, and
+research tools that stick to what you're allowed to test.
 
-EXON is **alpha**. Blood itself is pre-alpha and changes between versions, so the toolchain is pinned in
-`workspace.blood`.
+![EXON with three terminals in the middle and live panels on both sides](docs/images/main.png)
 
-## Use
+> EXON is **alpha**: it works and is tested, but it is young. It is written in [Blood](https://github.com/anomalyco/blood),
+> a new language that still changes.
 
-Install it as below, then open EXON from your apps. To have it open by itself:
+## Set it up
+
+You need **Fedora** or **Ubuntu 24.04 or newer**, on an Intel or AMD computer from about 2015 or later.
 
 ```sh
-exon autostart on      # opens at login, comes back after a crash; `off` undoes it
+git clone -b dev https://github.com/abdullah-netiz/eXon.git
+cd eXon
+./setup.sh
 ```
 
-Your tabs, splits and folders come back too. Programs that were running don't, and neither does what they printed,
-which is never written to disk. Closing the window closes EXON until you open it or log in again.
+The script shows what is missing, asks before it uses `sudo`, and takes a few minutes. Then open **EXON** from your apps.
 
-**Ctrl+Shift+P opens the command palette**, which finds everything else: type a few letters of an action, theme, panel
-or keyword and press Enter. Themes, colors, scanlines, glow and text size show while you choose, and Esc goes back. Tab on an action gives
-it another key.
+To have it open by itself whenever you log in, type this in EXON:
 
-| Keys | Action |
+```sh
+exon autostart on
+```
+
+## How it looks
+
+| | |
 |---|---|
-| Ctrl+Shift+P | Command palette |
-| Ctrl+Shift+T | New tab |
-| Ctrl+Shift+R / D | Split right / down |
-| Alt+arrow | Go to the pane on that side |
-| Ctrl+Shift+Z | Show only this pane, or all again |
-| Ctrl+Shift+O | Pop this terminal out into its own window, or put it back |
-| Ctrl+Shift+W | Close this pane |
-| Ctrl+PageUp / PageDown | Switch tabs |
-| Ctrl+Shift+B | Hide or show the side panels |
-| Ctrl+Shift+C / V / F | Copy / paste / find |
-| Ctrl+plus / minus / 0 | Bigger / smaller / normal text |
-| Ctrl+Shift+Q | Close EXON |
+| ![An error on the left, and the assistant explaining it on the right](docs/images/assistant.png) **An assistant that asks first.** Ctrl+Shift+E explains the last command. Pick a suggestion and it waits at your prompt. | ![The command palette with research commands](docs/images/palette.png) **One palette for everything.** Press Ctrl+Shift+P, type a few letters, press Enter. |
+| ![The EXON logo appearing out of broken characters](docs/images/startup.png) **It starts with a glitch** you can see and hear. Any key skips it, and the palette sets its volume. | ![A research case with its runs and a finding, in cyan](docs/images/cyan.png) **Your colors.** Six themes, your own accent, and sliders for scanlines and glow. |
 
-Drag the gap between two panes to resize them. The small square on each side panel pops it out. GNOME draws no title
-bar on these windows: move them with Super+drag.
+The pictures show EXON at work on a small made-up network. Every number on the panels is a real reading, never decoration.
 
-## Servers
+## First five minutes
 
-Save an SSH server once, then connect from the palette or with a click in the SERVERS panel:
+Press **Ctrl+Shift+P**. That palette finds everything, so it's the only key you have to remember. Then try these:
 
-```sh
-exon server add web01 me@10.0.0.5:2222 --key ~/.ssh/work --about "Shop front end"
-```
-
-"Save a new server" in the palette does the same. The panel shows which servers answer: about once a minute, and only
-while you can see it, EXON opens a connection to the SSH port and closes it. `--no-check` turns that off for a server.
-Hosts in `~/.ssh/config` are listed too, but never checked or changed.
-
-Connections are your system's own `ssh`, which asks for passwords and checks host keys itself; EXON stores neither. When
-a connection drops, its pane stays and Enter connects again. After a restart, a server's tab waits for Enter.
-
-## Settings
-
-`exon settings` opens `~/.config/exon/settings.toml` in your editor; so does "Edit the settings file" in the palette. The
-file explains each setting, and changes apply as soon as you save. The palette writes to the same file and keeps your
-comments. A mistake shows in EXON's bottom bar, and everything else in the file still applies; `exon settings check` lists
-all of them.
-
-You can choose the theme, your own accent and background, scanlines and glow, text size, the startup animation, which panels sit on which
-side, and every key.
-
-## Keywords
-
-A keyword is your own word for one or more commands. Make one while you work:
+**Make your own command.** One word can run several commands:
 
 ```sh
 exon key add gear5 'ping -c 3 {host}' 'curl -sSI {host}'
 gear5 example.com
 ```
 
-`exon key` lists them, `exon key edit` opens the file, and `exon key starter` adds a ready-made set. `{host}` is a word
-typed after the keyword, `{lines=50}` has a default, and `{message...}` takes the rest of the line. Values are passed to
-the commands as arguments and are never run as code.
+`exon key starter` adds a ready-made set with names from anime. `scouter` reads your machine's power level.
 
-## Build
+**Find a command again.** Press **Ctrl+Shift+H** and type any word you remember, or the project it was for. Enter puts it at
+your prompt.
 
-Needs Fedora or Ubuntu on x86-64, Blood 0.0.25, Clang 19 or newer, a Vulkan driver, `wgpu-native` v29 in `/usr/local`,
-and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig.
+![Searching the command history for npm, in the workspace shop](docs/images/history.png)
+
+**Give each project its own tabs.** Search "new workspace" in the palette. Switch with **Ctrl+Shift+S** or a click on a name at
+the top; programs in the others go on, and everything is back after a restart.
+
+**Ask when something goes wrong.** Press **Ctrl+Shift+E** and the assistant explains the last command. It uses the
+[Claude Code](https://claude.com/claude-code) that is on your computer, or another program that you choose.
+
+**Save a server,** then connect to it from the palette or with a click:
 
 ```sh
-tools/install.sh                               # builds, then installs into ~/.local; run again to update
+exon server add web01 me@10.0.0.5
+```
+
+**Change the look.** In the palette, type `theme`, `glow` or `scanlines`. You see the change before you keep it.
+
+## Keys
+
+| Keys | What they do |
+|---|---|
+| **Ctrl+Shift+P** | Command palette |
+| **Ctrl+Shift+H** | Search your command history |
+| **Ctrl+Shift+S** | Switch workspace |
+| **Ctrl+Shift+E** | Explain the last command |
+| Ctrl+Shift+A | Ask the assistant anything |
+| Ctrl+Shift+T / W | New tab / close this pane |
+| Ctrl+Shift+R / D | Split right / down |
+| Alt+arrow | Go to the pane on that side |
+| Ctrl+Shift+Z | Show only this pane, or all again |
+| Ctrl+Shift+O | Pop this terminal out, or put it back |
+| Ctrl+Shift+B | Hide or show the side panels |
+| Ctrl+Shift+C / V / F | Copy / paste / find |
+| Ctrl+plus / minus | Bigger / smaller text |
+
+To change one, select the action in the palette and press Tab.
+
+## Research
+
+**Only test what you own or have written permission to test.** EXON helps you stay inside that line. You start by saying
+what you may test and until when:
+
+```sh
+exon case new shop --allow '*.shop.example' --allow 10.0.0.0/24 --exclude 10.0.0.1 --until 30d
+```
+
+![A website's headers with remarks about what is worth a look](docs/images/magenta.png)
+
+| Command | What it tells you |
+|---|---|
+| `exon dns shop.example` | DNS records, and missing protection against forged mail |
+| `exon http www.shop.example` | headers, cookies, certificate, redirects |
+| `exon ports 10.0.0.5` | open ports, the programs behind them, and what changed since last time |
+| `exon discover 10.0.0.0/24` | the devices in a network |
+| `exon packets 10.0.0.5` | who talks to whom |
+| `exon hash setup.iso --is HASH` | whether a file is the one it should be |
+| `exon logs` | logins, password guessing and attacks in a log |
+
+Modules that reach a target refuse everything the case doesn't allow, and everything after its last day. Each run is
+written down. `exon finding add --from 12.1` keeps a remark, and `exon report` turns it all into a document.
+
+The limits apply to EXON's modules and to keywords you mark with `--scan`. Commands you type yourself are yours.
+
+## Good to know
+
+- **It stays out of the way.** With the window in view EXON uses about 1% of one processor core, and about 0.2% when covered
+  (measured on a 2018 laptop chip, a Ryzen 3 2200U). Memory is about 55 MB.
+- **It keeps your place.** After a restart your workspaces, tabs, splits and folders are back. What programs printed is never saved.
+- **Your history is yours.** Commands are noted in a file that only you can read. One typed after a space is not noted, and those
+  with a password in them are dropped at the next start.
+- **Your secrets stay yours.** Connections are your system's own `ssh`. EXON never stores a password.
+- **The assistant only talks.** It can't read your files or run anything. You see what is sent before it goes, with passwords
+  and keys masked, and a command it suggests runs only when you say so.
+- **Mistakes don't lock you out.** If a settings file has an error, EXON names it in the bottom bar and uses the rest.
+
+The **[guide](docs/guide.md)** covers settings, servers, keywords and research in full, and `exon help` is always there.
+
+## Update, or remove
+
+```sh
+git pull && ./setup.sh            # update; close and reopen EXON afterwards
+tools/install.sh --remove         # remove EXON and keep your own files
+```
+
+## If something goes wrong
+
+| | |
+|---|---|
+| **"could not open a window"** | EXON needs a graphics driver with Vulkan. On Fedora: `sudo dnf install mesa-vulkan-drivers`. On Ubuntu: `sudo apt install mesa-vulkan-drivers`. |
+| **`exon: command not found`** in another terminal | Log out and in once, so that `~/.local/bin` is on your `PATH`. |
+| **A popped-out window won't move** | GNOME draws no title bar on it. Hold the Super key and drag. |
+| **A key does nothing** | Your desktop may use it already. Give the action another key in the palette, with Tab. |
+
+Anything else: [open an issue](https://github.com/abdullah-netiz/eXon/issues) and add the output of `exon --version`.
+
+## Help build it
+
+```sh
 blood check && blood lint && blood test        # after a change
 tools/live/run.sh                              # drives the built program with real keys and clicks
 ```
 
-## Layout
+How the code is laid out is in the [guide](docs/guide.md#the-code). Known gaps: links, the bell and desktop notifications are ignored so far, and typing with an
+input method (for example Chinese or Japanese) and screen readers don't work yet.
 
-| Folder | Holds |
-|---|---|
-| `apps/cli` | `exon`, the command line that runs keywords |
-| `apps/window` | `exon-window`, the terminal window |
-| `pkg/layout` | how split panes share a tab |
-| `pkg/commands` | every action, its key, and the palette's search |
-| `pkg/settings` | the settings file |
-| `pkg/servers` | saved servers and the `ssh` command for each |
-| `pkg/reach` | whether a server answers |
-| `pkg/keywords` | keyword rules and file format |
-| `pkg/telemetry` | parsers for `/proc` |
-| `pkg/theme` | palettes and contrast checks |
-| `pkg/boot` | the startup animation |
-| `packaging` | app entry, icon and login service |
-| `tools` | the installer and the live tests |
+## License
 
-Packages under `pkg/` never open a window or touch the system, so each is tested on its own. The exception is
-`pkg/reach`, which uses the network. Code adapted from other
-projects is listed in `THIRD-PARTY-NOTICES.md`.
+[MIT](LICENSE). Code taken from other projects is listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

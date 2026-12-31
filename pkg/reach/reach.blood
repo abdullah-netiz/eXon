@@ -18,6 +18,7 @@ pub enum Reach {
 pub fn look(host: str, port: u16) -> Reach needs { std.sys.Net, std.sys.Process, std.sys.Clock } {
     let addresses = addresses_of(host, port)
     if addresses.is_empty() { return .NoName }
+    addresses.truncate(TRIED)
     for a in addresses {
         let started = std.sys.Clock.now()
         let up = try {
@@ -30,9 +31,9 @@ pub fn look(host: str, port: u16) -> Reach needs { std.sys.Net, std.sys.Process,
     .Down
 }
 
-/// Asks `getent`, which answers as `ssh` would: from the hosts file, DNS or the local network. A
+/// Every address of a host, or none if it has no such name. Asks `getent`, which answers as `ssh` would: from the hosts file, DNS or the local network. A
 /// separate program can be given a time limit, which the C library's own lookup can't.
-priv fn addresses_of(host: str, port: u16) -> Vec<std.sys.SocketAddr> needs { std.sys.Process } {
+pub fn addresses_of(host: str, port: u16) -> Vec<std.sys.SocketAddr> needs { std.sys.Process } {
     let direct: Option<std.sys.SocketAddr> = try { .Some(std.sys.SocketAddr.parse_ip(host, port)?) } catch { std.Malformed { .. } => .None }
     if direct is .Some(a) { return [a] }
     let cmd = std.sys.command("getent")
@@ -42,14 +43,13 @@ priv fn addresses_of(host: str, port: u16) -> Vec<std.sys.SocketAddr> needs { st
     try { read_getent(std.sys.Process.run(cmd)?.stdout, port) } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => [] }
 }
 
-/// The first addresses in `getent ahosts` output, each once.
+/// The addresses in `getent ahosts` output, each once.
 pub fn read_getent(text: str, port: u16) -> Vec<std.sys.SocketAddr> {
     let out: Vec<std.sys.SocketAddr> = []
     for line in text.lines() {
         let word = line.trim().split(" ")[0]
         let a = try { std.sys.SocketAddr.parse_ip(word, port)? } catch { std.Malformed { .. } => continue }
         if !out.contains(a) { out.push(a) }
-        if out.len() == TRIED { break }
     }
     out
 }

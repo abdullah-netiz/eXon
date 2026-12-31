@@ -1,0 +1,72 @@
+/// The report of a case, as Markdown that any editor, GitHub or Pandoc can read.
+namespace exon.research
+
+/// Text for a place where Markdown would give characters a meaning. Findings quote what servers sent,
+/// which must not turn into links, pictures or HTML in someone's report.
+pub fn literal(text: str) -> str {
+    let out = ""
+    for c in exon.page.clean(text).chars() {
+        match c {
+            '&' => out.push("&amp;")
+            '<' => out.push("&lt;")
+            '>' => out.push("&gt;")
+            '\\' | '`' | '*' | '_' | '[' | ']' | '|' | '#' | '!' | '~' => {
+                out.push("\\")
+                std.text.push_scalar(mut out, c)
+            }
+            _ => std.text.push_scalar(mut out, c)
+        }
+    }
+    // Pages turn a bare address into a link by themselves.
+    out.replace("://", ":&#47;&#47;")
+}
+
+priv fn paragraphs(text: str) -> str { std.text.join([literal(line) for line in text.lines()], "\n") }
+
+pub fn report(c: Case, findings: Vec<Finding>, runs: Vec<Run>, today: std.time.Date) -> str {
+    let out = "# Report: ${literal(if c.about.is_empty() { c.name } else { c.about })}\n\n"
+    out.push("| | |\n|---|---|\n")
+    out.push("| Case | ${literal(c.name)} |\n")
+    out.push("| Permission | ${if c.permission.is_empty() { "**not recorded**" } else { literal(c.permission) }} |\n")
+    out.push("| Period | ${if c.from is .Some(first) { "$first to " } else { "until " }}${c.until} |\n")
+    out.push("| Allowed | ${literal(std.text.join([r.text() for r in c.allow], ", "))} |\n")
+    if !c.exclude.is_empty() { out.push("| Excluded | ${literal(std.text.join([r.text() for r in c.exclude], ", "))} |\n") }
+    out.push("| Written | $today |\n\n")
+
+    out.push("## Summary\n\n")
+    if findings.is_empty() { out.push("No findings were recorded.\n") } else {
+        out.push("| Severity | Open | Fixed or accepted |\n|---|---|---|\n")
+        for i in 0..5u64 {
+            let s = severities()[4 - i]
+            let open = [f.clone() for f in findings if f.severity == s && f.status is .Open].len()
+            let rest = [f.clone() for f in findings if f.severity == s && !(f.status is .Open)].len()
+            if open + rest > 0 { out.push("| ${capital(s.name())} | $open | $rest |\n") }
+        }
+    }
+
+    if !findings.is_empty() { out.push("\n## Findings\n") }
+    for f in sorted(findings) {
+        out.push("\n### ${f.number}. ${literal(f.title)}\n\n")
+        out.push("**${capital(f.severity.name())}** · ${f.status.name()}")
+        if !f.target.is_empty() { out.push(" · ${literal(f.target)}") }
+        if !f.found.is_empty() { out.push(" · found ${literal(f.found)}") }
+        if f.run > 0 { out.push(" · run ${f.run}") }
+        out.push("\n")
+        if !f.details.is_empty() { out.push("\n${paragraphs(f.details)}\n") }
+        if !f.fix.is_empty() { out.push("\n**What to do:** ${paragraphs(f.fix)}\n") }
+        if !f.references.is_empty() { out.push("\n**See:** ${literal(std.text.join(f.references, ", "))}\n") }
+    }
+
+    out.push("\n## What was done\n\n")
+    if runs.is_empty() { out.push("No runs were recorded.\n") } else {
+        out.push("Times are in UTC. Refused runs never reached their target.\n\n| Run | Time | Module | Target | Result |\n|---|---|---|---|---|\n")
+        for r in runs { out.push("| ${r.number} | ${literal(r.at.replace("T", " ").replace("Z", ""))} | ${literal(r.module)} | ${literal(r.target)} | ${literal(exon.page.short(r.state(), 160))} |\n") }
+    }
+    out
+}
+
+priv fn capital(word: str) -> str {
+    let out = ""
+    for c in word.chars() { std.text.push_scalar(mut out, if out.is_empty() && c >= 'a' && c <= 'z' { c - 32 } else { c }) }
+    out
+}

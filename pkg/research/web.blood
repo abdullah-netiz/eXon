@@ -1,0 +1,231 @@
+/// How a website answers: its headers, cookies and certificate, from the output of `curl`.
+namespace exon.research
+
+@derive(Eq, Show)
+pub struct Header {
+    /// In lower case.
+    pub name: str
+    pub value: str
+}
+
+pub struct Reply {
+    pub url: Url
+    pub status: u64
+    pub version: str
+    pub headers: Vec<Header>
+    pub ms: u64
+    pub ip: str
+    /// Why the certificate was not trusted, or empty.
+    pub distrust: str
+    pub certificate: Option<Certificate>
+}
+
+@derive(Eq, Show)
+pub struct Certificate {
+    pub subject: str
+    pub issuer: str
+    pub names: str
+    pub signature: str
+    pub until: Option<std.time.Date>
+}
+
+/// `address` keeps `curl` on the address that was held against the case, whatever DNS says next.
+pub fn curl_args(u: Url, address: Option<Net>, trust_anyone: bool) -> Vec<str> {
+    // `-q` has to come first: it keeps the person's own .curlrc from adding options.
+    let args: Vec<str> = ["-q", "-sS", "--globoff", "--proto", "=http,https", "--connect-timeout", "8", "--max-time", "20", "-A", "EXON", "-o", "/dev/null", "-D", "-", "-w", "\\n%{json}"]
+    if trust_anyone { args.push("-k") }
+    if address is .Some(net) {
+        args.push("--resolve")
+        args.push("${u.host}:${u.port}:${if net.is_v6() { "[${net.text()}]" } else { net.text() }}")
+    }
+    args.push("--")
+    args.push(u.text())
+    args
+}
+
+/// Reads what `curl_args` prints: the headers, then one line of measurements. Fails with `curl`'s own
+/// words when there was no answer.
+pub fn read_reply(u: Url, text: str) -> Reply fails { Refused } {
+    let lines = text.lines()
+    while !lines.is_empty() && lines[lines.len() - 1].trim().is_empty() { let _ = lines.try_pop() }
+    if lines.is_empty() { fail Refused { message: "curl gave no answer" } }
+    let last = lines[lines.len() - 1].clone()
+    let r = Reply { url: u.clone(), status: 0, version: "", headers: [], ms: 0, ip: "", distrust: "", certificate: .None }
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(last).view_of())
+        let trouble = c.opt_str("errormsg")? ?? ""
+        r.status = c.u64_or("response_code", 0)?
+        if r.status == 0 { fail Refused { message: if trouble.is_empty() { "no answer" } else { exon.page.clean(trouble) } } }
+        r.ms = (c.f64_or("time_total", 0.0)? * 1000.0).to_u64()
+        r.ip = exon.page.clean(c.opt_str("remote_ip")? ?? "")
+        r.certificate = read_certificate(c.opt_str("certs")? ?? "")
+    } catch {
+        std.json.Bad { .. } => fail Refused { message: "curl's answer could not be read" }
+        Refused { message } => fail Refused { message }
+    }
+    for i in 0..lines.len() - 1 {
+        let line = lines[i].trim()
+        // `100 Continue` and the like come first; only the last answer counts.
+        if line.starts_with("HTTP/") {
+            r.headers.clear()
+            r.version = line.split(" ")[0].clone()
+            continue
+        }
+        let at = line.find(":") ?? 0
+        if at == 0 { continue }
+        r.headers.push(Header { name: std.text.ascii_lower_str(line[0..at].clone()), value: exon.page.clean(line[at + 1..line.len()].trim()) })
+    }
+    r
+}
+
+/// The first certificate in `curl`'s list, which is the server's own.
+pub fn read_certificate(text: str) -> Option<Certificate> {
+    let c = Certificate { subject: "", issuer: "", names: "", signature: "", until: .None }
+    let seen = false
+    for line in text.lines() {
+        let at = line.find(":") ?? 0
+        if at == 0 { continue }
+        let value = exon.page.clean(line[at + 1..line.len()].trim())
+        match line[0..at].clone() {
+            "Subject" => {
+                if seen { break }
+                seen = true
+                c.subject = value
+            }
+            "Issuer" => c.issuer = value
+            "X509v3 Subject Alternative Name" => c.names = value.replace("DNS:", "").replace("IP Address:", "")
+            "Signature Algorithm" => c.signature = value
+            "Expire date" => c.until = read_expiry(value)
+            _ => {}
+        }
+    }
+    if seen { .Some(c) } else { .None }
+}
+
+/// The day in `Feb 22 23:53:08 2027 GMT`.
+priv fn read_expiry(text: str) -> Option<std.time.Date> {
+    let words = [w.clone() for w in text.split(" ") if !w.is_empty()]
+    if words.len() < 4 { return .None }
+    for m in 1..13u8 {
+        let .Some(month) = std.time.Month.check(m) else { continue }
+        if std.time.month_short(month) != words[0] { continue }
+        let .Some(day) = std.time.Day.check((std.num.parse_u64(words[1]) ?? 0).to_u8()) else { return .None }
+        return try { .Some(std.time.date((std.num.parse_i64(words[3]) ?? 0).to_i32(), month, day)?) } catch { std.Malformed { .. } => .None }
+    }
+    .None
+}
+
+/// The part of a certificate name people know it by.
+priv fn common_name(text: str) -> str {
+    let at = text.find("CN = ") ?? text.len()
+    if at == text.len() { return text.clone() }
+    let rest = text[at + 5..text.len()].clone()
+    rest[0..(rest.find(", ") ?? rest.len())].clone()
+}
+
+pub fn Reply.header(r: Reply, name: str) -> Option<str> {
+    for h in r.headers { if h.name == name { return .Some(h.value.clone()) } }
+    .None
+}
+
+pub fn Reply.is_redirect(r: Reply) -> bool { r.status >= 300 && r.status < 400 && r.header("location") is .Some(_) }
+
+/// All the replies on the way, the last one being the page itself. `stopped` says why a redirect was
+/// not followed.
+pub fn web_outcome(replies: Vec<Reply>, stopped: str, today: std.time.Date) -> Outcome {
+    let o = Outcome.new()
+    if replies.is_empty() { return o }
+    for r in replies {
+        let ink: exon.page.Ink = if r.status < 300 { .Good } else if r.status < 400 { .Warn } else { .Bad }
+        o.page.lines.push([exon.page.span(ink, "  ${r.status}  "), exon.page.span(.Strong, r.url.text()), exon.page.span(.Faint, "  ${r.version}  ${r.ip}  ${r.ms} ms")])
+        if r.is_redirect() { o.page.line(.Faint, "       goes to ${r.header("location") ?? ""}") }
+    }
+    if !stopped.is_empty() { o.page.line(.Warn, "       $stopped") }
+    let r = replies[replies.len() - 1].clone()
+    o.summary = "${r.status} from ${r.url.text()}"
+    o.page.gap()
+    let rows: Vec<Vec<exon.page.Span>> = []
+    for h in r.headers {
+        // The value of a cookie can be a key to someone's session.
+        let shown = if h.name == "set-cookie" { hidden_cookie(h.value) } else { h.value }
+        rows.push([exon.page.span(.Faint, h.name), exon.page.span(.Plain, exon.page.short(shown, 160))])
+    }
+    o.page.table(rows)
+    if r.certificate is .Some(c) { certificate_part(c, r.distrust, today, mut o) }
+    remarks(replies, r, stopped, mut o)
+    o
+}
+
+priv fn certificate_part(c: Certificate, distrust: str, today: std.time.Date, mut o: Outcome) {
+    o.page.gap()
+    let rows: Vec<Vec<exon.page.Span>> = [[exon.page.span(.Faint, "certificate"), exon.page.span(.Plain, common_name(c.subject))], [exon.page.span(.Faint, "issued by"), exon.page.span(.Plain, common_name(c.issuer))]]
+    if !c.names.is_empty() { rows.push([exon.page.span(.Faint, "for"), exon.page.span(.Plain, exon.page.short(c.names, 160))]) }
+    if c.until is .Some(last) {
+        let days = std.time.days_from_civil(last) - std.time.days_from_civil(today)
+        rows.push([exon.page.span(.Faint, "until"), exon.page.span(if days < 15 { .Bad } else { .Plain }, "$last")])
+        if days < 0 { o.note(.High, "The certificate ran out on $last") } else if days < 15 { o.note(.Medium, "The certificate runs out on $last") }
+    }
+    o.page.table(rows)
+    if !distrust.is_empty() { o.note(.High, "Browsers won't trust the certificate: $distrust") }
+    let signature = std.text.ascii_lower_str(c.signature)
+    if signature.contains("sha1") || signature.contains("md5") { o.note(.Medium, "The certificate is signed with ${c.signature}, which can be forged") }
+}
+
+priv fn hidden_cookie(value: str) -> str {
+    let parts = value.split(";")
+    let name = parts[0].split("=")[0].clone()
+    let out = "$name=(hidden)"
+    for i in 1..parts.len() { out.push(";${parts[i]}") }
+    out
+}
+
+priv fn remarks(all: Vec<Reply>, r: Reply, stopped: str, mut o: Outcome) {
+    let secure = r.url.scheme == "https"
+    for i in 1..all.len() {
+        if all[i - 1].url.scheme == "https" && all[i].url.scheme == "http" { o.note(.Medium, "${all[i - 1].url.text()} sends visitors from https back to http") }
+    }
+    // A redirect that wasn't followed says nothing about the page behind it.
+    if r.is_redirect() { return }
+    if !secure { o.note(.Medium, "The page is served over http: anyone on the way can read and change it") }
+    if secure {
+        match r.header("strict-transport-security") {
+            .None => o.note(.Low, "No Strict-Transport-Security header: a visitor's first request can still be made over http")
+            .Some(value) => if max_age(value) < 15_552_000 { o.note(.Info, "Strict-Transport-Security lasts less than half a year ($value)") }
+        }
+    }
+    let policy = std.text.ascii_lower_str(r.header("content-security-policy") ?? "")
+    if std.text.ascii_lower_str(r.header("content-type") ?? "").starts_with("text/html") {
+        if policy.is_empty() { o.note(.Low, "No Content-Security-Policy header, which limits what injected code could do") }
+        if r.header("x-frame-options") is .None && !policy.contains("frame-ancestors") { o.note(.Low, "Other sites may show this page in a frame (no X-Frame-Options or frame-ancestors)") }
+        if r.header("x-content-type-options") is .None { o.note(.Info, "No X-Content-Type-Options header: browsers may guess the type of a file") }
+        if r.header("referrer-policy") is .None { o.note(.Info, "No Referrer-Policy header") }
+    }
+    for h in r.headers {
+        if h.name == "set-cookie" { cookie_remark(h.value, secure, mut o) }
+        if h.name == "server" || h.name == "x-powered-by" || h.name == "x-aspnet-version" {
+            let version = false
+            for i in 0..h.value.len() { if std.text.is_ascii_digit(h.value.byte(i)) { version = true } }
+            if version { o.note(.Info, "The ${h.name} header tells which version is running: ${h.value}") }
+        }
+    }
+    let origin = r.header("access-control-allow-origin") ?? ""
+    if origin == "*" { o.note(.Info, "Any website may read this page's answers (Access-Control-Allow-Origin: *)") }
+}
+
+priv fn cookie_remark(value: str, secure: bool, mut o: Outcome) {
+    let name = value.split(";")[0].split("=")[0].clone()
+    let rules = [std.text.ascii_lower_str(p.trim()) for p in value.split(";")]
+    let missing: Vec<str> = []
+    if secure && !rules.contains("secure") { missing.push("Secure") }
+    if !rules.contains("httponly") { missing.push("HttpOnly") }
+    if !(rules.any { p => p.starts_with("samesite=") }) { missing.push("SameSite") }
+    if !missing.is_empty() { o.note(.Low, "The cookie $name is set without ${std.text.join(missing, ", ")}") }
+}
+
+priv fn max_age(value: str) -> u64 {
+    for part in std.text.ascii_lower_str(value).split(";") {
+        let p = part.trim()
+        if p.starts_with("max-age=") { return std.num.parse_u64(p[8..p.len()].clone().replace("\"", "")) ?? 0 }
+    }
+    0
+}

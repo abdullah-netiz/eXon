@@ -11,6 +11,10 @@ pub struct Options {
     pub shot_ms: u64 = 3_000
     /// Typed into the first shell before the picture, so a picture can show real output.
     pub typed: str = ""
+    /// The palette is open in the picture, with this in its search line.
+    pub palette: Option<str> = .None
+    /// The same for the search in the command history.
+    pub search: Option<str> = .None
     pub width: f32 = 1360.0
     pub height: f32 = 820.0
     /// Reopen the tabs, splits and folders from last time, and keep remembering them.
@@ -26,6 +30,8 @@ exon-window: the EXON terminal
   --screenshot PATH     draw without a screen, save a PNG and exit
   --shot-ms N           take the picture N milliseconds after starting
   --type TEXT           type this command first
+  --palette TEXT        show the palette in the picture, searching for this
+  --search TEXT         show the command history in the picture, searching for this
 """
 
 /// Fails with a message for the person.
@@ -59,6 +65,8 @@ pub fn parse_options(args: [str]) -> Options fails { BadOption } {
                 std.Overflow { .. } => fail BadOption { message: "--shot-ms is too large" }
             }
             "--type" => o.typed = value
+            "--palette" => o.palette = .Some(value)
+            "--search" => o.search = .Some(value)
             _ => fail BadOption { message: "unknown option `${args[i]}`" }
         }
         i += 2

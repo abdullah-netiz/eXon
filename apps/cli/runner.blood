@@ -1,0 +1,272 @@
+/// What every research module shares: asking the case for permission, writing each run down, running
+/// a tool, and showing the result.
+namespace exon.cli
+
+/// A target that may be tested, with the addresses that were held against the case.
+pub struct Permit {
+    pub open: Option<OpenCase>
+    pub addresses: Vec<exon.research.Net>
+    /// The target is this computer.
+    pub own: bool
+}
+
+/// Refuses a target unless it is this computer or the open case allows it today. With a `module` the
+/// refusal is written down in the case.
+pub fn permit(paths: Paths, target: exon.research.Target, module: str) -> Permit
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refusal }
+{
+    let open = open_case(paths)?
+    let addresses: Vec<exon.research.Net> = match target {
+        .Name(name) => lookup(name)
+        .Net(net) => [net]
+    }
+    let own = !addresses.is_empty() && !(addresses.any { a => !a.is_loopback() })
+    if own { return Permit { open: usable(open, today()), addresses, own } }
+    let asked = target.text()
+    let .Some(c) = open else {
+        fail Refusal { message: "no case is open, so EXON can't tell whether you may test $asked.\nStart one: exon case new NAME --allow $asked --until 30d" }
+    }
+    try { c.case.permit(target, addresses, today())? } catch {
+        exon.research.Refused { message } => refuse(c, module, asked, message)?
+    }
+    Permit { open: .Some(c.clone()), addresses, own }
+}
+
+/// A case whose time is over takes no more runs.
+pub fn usable(open: Option<OpenCase>, day: std.time.Date) -> Option<OpenCase> {
+    if open is .Some(c) && c.case.is_open(day) { .Some(c.clone()) } else { .None }
+}
+
+/// Every address a name has right now.
+pub fn lookup(name: str) -> Vec<exon.research.Net> needs { std.sys.Process } {
+    let out: Vec<exon.research.Net> = []
+    for a in exon.reach.addresses_of(name, 0) {
+        let text = match a.ip() {
+            .V4(ip) => ip.text()
+            .V6(ip) => ip.text()
+        }
+        if exon.research.Net.parse(text) is .Some(net) && !out.contains(net) { out.push(net) }
+    }
+    out
+}
+
+/// What to keep out of a scan of `net`: excluded addresses, and wherever excluded names are. Fails if
+/// that is all of it, which happens when an allowed name shares its machine with an excluded one.
+pub fn exclusions(p: Permit, net: exon.research.Net, module: str) -> Vec<exon.research.Net>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Refusal }
+{
+    let .Some(c) = p.open else { return [] }
+    let out = c.case.excluded_within(net)
+    for name in c.case.excluded_names() {
+        for a in lookup(name) {
+            if a.holds(net) { refuse(c, module, net.text(), "${net.text()} is also $name, which case ${c.case.name} excludes")? }
+            if net.holds(a) && !out.contains(a) { out.push(a) }
+        }
+    }
+    out
+}
+
+/// Writes a refusal down in the case, then fails with it. Without a `module` it is only a question.
+priv fn refuse(c: OpenCase, module: str, target: str, message: str) needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    if !module.is_empty() { let _ = log_line(c.folder, exon.research.Entry { run: 0, at: now_text(), event: "refused", module: module.clone(), target: target.clone(), command: "", result: message.clone(), notes: [] })? }
+    fail Refusal { message: message.clone() }
+}
+
+// Runs
+
+/// One use of a module. Without a case nothing is written down.
+pub struct Job {
+    pub folder: Option<exon.research.Folder>
+    pub case_name: str
+    pub number: u64
+    pub module: str
+    pub target: str
+}
+
+pub fn begin(open: Option<OpenCase>, module: str, target: str, command: str) -> Job needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    let .Some(c) = open else { return Job { folder: .None, case_name: "", number: 0, module: module.clone(), target: target.clone() } }
+    let number = log_line(c.folder, exon.research.Entry { run: 0, at: now_text(), event: "start", module: module.clone(), target: target.clone(), command: command.clone(), result: "", notes: [] })?
+    Job { folder: .Some(c.folder.clone()), case_name: c.case.name.clone(), number, module: module.clone(), target: target.clone() }
+}
+
+/// Shows the result, and keeps it if there is a case.
+pub fn finish(job: Job, o: exon.research.Outcome) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
+    let page = exon.page.Page.new()
+    page.lines.push([exon.page.span(.Strong, "${job.module}  ${job.target}")])
+    page.gap()
+    for line in o.page.lines { page.lines.push(line.clone()) }
+    if !o.notes.is_empty() {
+        page.gap()
+        page.line(.Strong, "  Worth a look")
+        let rows: Vec<Vec<exon.page.Span>> = []
+        for i in 0..o.notes.len() {
+            let n = o.notes[i].clone()
+            let ink: exon.page.Ink = match n.severity {
+                .Info => .Faint
+                .Low => .Plain
+                .Medium => .Warn
+                .High | .Critical => .Bad
+            }
+            let row: Vec<exon.page.Span> = [exon.page.span(ink, n.severity.name()), exon.page.span(.Plain, n.text)]
+            // The number is how `exon finding add --from` refers to it.
+            if job.number > 0 { rows.push([exon.page.span(.Faint, "${job.number}.${i + 1}"), row[0].clone(), row[1].clone()]) } else { rows.push(row) }
+        }
+        page.table(rows)
+    }
+    if job.folder is .Some(folder) {
+        write_down(job, o)?
+        let file = std.path.join(folder.results(), "${exon.research.file_stem(job.number, job.module)}.txt")
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(page.text()).view_of())?
+        page.gap()
+        let hint = if o.notes.is_empty() { "" } else { "   keep one of these: exon finding add --from ${job.number}.1" }
+        page.line(.Faint, "  run ${job.number} in case ${job.case_name}$hint")
+    }
+    show_page(page)?
+}
+
+/// Writes down that a run is over, without showing anything.
+pub fn write_down(job: Job, o: exon.research.Outcome) needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    let .Some(folder) = job.folder else { return }
+    let _ = log_line(folder, exon.research.Entry {
+        run: job.number, at: now_text(), event: if o.failed { "failed" } else { "end" }, module: job.module.clone(), target: job.target.clone(), command: "", result: o.summary.clone()
+        notes: [exon.research.LoggedNote { severity: n.severity.name(), text: n.text.clone() } for n in o.notes]
+    })?
+}
+
+/// Adds a line to the log of runs, giving it the next number unless it has one. Two panes working on
+/// the same case take turns.
+priv fn log_line(folder: exon.research.Folder, e: exon.research.Entry) -> u64 needs { std.sys.Fs } fails { Refusal } {
+    let file = folder.runs_file()
+    try {
+        std.sys.Fs.with_lock("$file.lock", .Exclusive) { () -> u64 =>
+            let number = if e.run > 0 { e.run } else { exon.research.next_run(exon.research.read_runs(read_text_file(file)?)) }
+            let line = exon.research.Entry { run: number, ..e.clone() }.line()
+            let fd = std.sys.Fs.open(file, .Append)?
+            let written: Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.write_all(fd, std.bytes.of_str(line).view_of())?) } catch { x => .Err(x) }
+            std.sys.Fs.close(move fd)?
+            written?
+            number
+        }?
+    } catch {
+        std.sys.IoError { kind, path } => fail Refusal { message: "can't write down this run in $path: ${describe(kind)}" }
+        Refusal { message } => fail Refusal { message }
+    }
+}
+
+/// The time in UTC, to the second.
+pub fn now_text() -> str needs { std.sys.Clock } {
+    let second: i64 = 1_000_000_000
+    std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / second * second })
+}
+
+// Tools
+
+pub struct Answer {
+    pub text: str
+    pub code: u8
+    pub interrupted: bool
+}
+
+priv const MOST_OUTPUT: u64 = 64 * 1024 * 1024
+priv const LOOK_NS: u64 = 250_000_000
+
+/// Fails with how to install a program that is missing.
+pub fn need(program: str) needs { std.sys.Env, std.sys.Fs } fails { Refusal } {
+    if std.sys.which(program, .AllowScripts) is .Some(_) { return }
+    let fedora = std.sys.which("dnf", .AllowScripts) is .Some(_)
+    let package = if program != "dig" { program.clone() } else if fedora { "bind-utils" } else { "bind9-dnsutils" }
+    fail Refusal { message: "this needs $program, which is not installed. Install it with: sudo ${if fedora { "dnf" } else { "apt" }} install $package" }
+}
+
+/// Runs a tool and gives what it printed. Ctrl+C stops the tool, not EXON, so that what it had found
+/// is still shown and written down.
+pub fn run_tool(program: str, args: Vec<str>, progress: bool) -> Answer
+    needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let watcher = std.sys.Signals.open([.Int])?
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let got: Result<Answer, std.sys.IoError> = try { .Ok(listen_to(cmd, progress && std.sys.Stdio.is_tty(1), watcher)?) } catch { e => .Err(e) }
+    std.sys.Signals.close(move watcher)?
+    got?
+}
+
+priv fn listen_to(cmd: std.sys.Command, progress: bool, watcher: view std.sys.SignalWatcher) -> Answer
+    needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let out = std.bytes.Bytes.new()
+    let shown = ""
+    while out.len() < MOST_OUTPUT {
+        let n = try { child.read_stdout_within(mut out, LOOK_NS)? } catch {
+            std.sys.IoError { kind, path } => {
+                if !(kind is .TimedOut) {
+                    child.abort()
+                    fail std.sys.IoError { kind, path }
+                }
+                if progress && exon.research.read_progress(std.text.from_utf8_lossy(out.view_of())) is .Some((task, share)) && "$task $share" != shown {
+                    shown = "$task $share"
+                    let _ = show_progress("  $shown  (Ctrl+C stops)")
+                }
+                continue
+            }
+        }
+        if n == 0 { break }
+    }
+    if !shown.is_empty() { let _ = show_progress("") }
+    let exit = if out.len() >= MOST_OUTPUT {
+        child.abort()
+        std.sys.Exit.Code(0)
+    } else { child.wait()? }
+    let interrupted = false
+    while std.sys.Signals.try_recv(watcher)? is .Some(_) { interrupted = true }
+    Answer { text: std.text.from_utf8_lossy(out.view_of()), code: status_of(exit), interrupted }
+}
+
+/// Writes over the current line. Progress is a courtesy: a terminal that has gone away must not end the
+/// scan here, so the answer only says whether it worked.
+priv fn show_progress(text: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("\r\x1b[K$text")?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn status_of(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code { code } => code
+        .Signal { number } => 128 + std.num.min(number, 127)
+        .Unknown => 1
+    }
+}
+
+// Showing
+
+pub fn show_page(page: exon.page.Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    let on_screen = std.sys.Stdio.is_tty(1)
+    let paint = Paint { on: on_screen && std.sys.Env.var_non_empty("NO_COLOR") is .None }
+    // Into a file or another program, lines stay whole.
+    let shown = if on_screen && columns() is .Some(n) { page.fitted(n) } else { page.clone() }
+    let out = ""
+    for line in shown.lines {
+        for s in line { out.push(paint.ink(s.ink, s.text)) }
+        out.push("\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+/// A message for the error output, broken between words if that is a terminal.
+pub fn fitted(message: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    if !std.sys.Stdio.is_tty(2) { return message.clone() }
+    let page = exon.page.Page.new()
+    for line in message.lines() { page.line(.Plain, line) }
+    page.fitted(columns() ?? 80).text().trim_end()
+}
+
+/// How wide the terminal is.
+priv fn columns() -> Option<u64> needs { std.sys.Fs, std.sys.Tty } {
+    let fd = try { std.sys.Fs.open("/dev/tty", .Read)? } catch { std.sys.IoError { .. } => return .None }
+    let size: Option<u64> = try { .Some(std.sys.Tty.winsize(fd)?.cols.to_u64()) } catch { std.sys.IoError { .. } => .None }
+    std.sys.Fs.close_quiet(move fd)
+    if size is .Some(0) { .None } else { size }
+}

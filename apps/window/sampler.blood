@@ -145,6 +145,8 @@ pub struct Snapshot {
     /// within a second.
     pub keywords: Vec<str>
     pub servers: Vec<exon.servers.Server>
+    pub research: CaseView
+    pub workspaces: Vec<exon.workspaces.Workspace>
 }
 
 /// Between the sampler and the window. `latest` holds at most one reading: a window that falls
@@ -162,6 +164,10 @@ pub struct Files {
     pub keywords: str
     pub servers: str
     pub ssh_config: str
+    pub workspaces: str
+    /// The folder of research cases, and the file that names the open one.
+    pub cases: str
+    pub current_case: str
     pub settings: str
     /// What the settings file held when the window read it.
     pub settings_text: str
@@ -181,6 +187,7 @@ priv fn sampler_worker(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, stop: v
     }
     let sampler = Sampler.new()
     let vitals = Vitals.empty()
+    let cases = CaseReader.new()
     let book = ""
     let keywords: Vec<str> = []
     let round: u64 = 0
@@ -206,7 +213,7 @@ priv fn sampler_worker(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, stop: v
                 keywords = [k.usage() for k in exon.keywords.parse(text).keywords]
                 book = text
             }
-            let copy = Snapshot { vitals: vitals.clone(), keywords: keywords.clone(), servers: read_servers(files).0 }
+            let copy = Snapshot { vitals: vitals.clone(), keywords: keywords.clone(), servers: read_servers(files).0, research: cases.read(files, today()), workspaces: read_workspaces(files.workspaces) }
             std.sync.Shared.with_mutex(feed) { mut f =>
                 f.latest.clear()
                 f.latest.push(move copy)
@@ -218,6 +225,11 @@ priv fn sampler_worker(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, stop: v
         let _ = stop.wait_timeout(until_next_second(std.sys.Clock.wall().ns))
     }
     std.sync.Shared.release_mutex(move feed)
+}
+
+priv fn today() -> std.time.Date needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    try { std.time.local(now)?.date } catch { std.sys.IoError { .. } => std.time.utc(now).date }
 }
 
 /// How long to sleep so as to wake just after the clock's next second.

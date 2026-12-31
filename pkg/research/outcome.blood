@@ -1,0 +1,60 @@
+/// What a module found: lines to show, one line to remember it by, and remarks worth a look.
+///
+/// Every module answers with an `Outcome`, so showing, saving, searching and reporting are written
+/// once.
+namespace exon.research
+
+/// Something the person asked for that can't be done, in words for them.
+@derive(Eq, Show)
+pub struct Refused { pub message: str }
+
+@derive(Copy, Eq, Show)
+pub enum Severity { Info, Low, Medium, High, Critical }
+
+priv const SEVERITIES: [(Severity, str); 5] = [(.Info, "info"), (.Low, "low"), (.Medium, "medium"), (.High, "high"), (.Critical, "critical")]
+
+/// From the least to the most serious.
+pub fn severities() -> Vec<Severity> { [entry.0 for entry in SEVERITIES] }
+
+pub fn Severity.name(s: Severity) -> str {
+    for entry in SEVERITIES { if entry.0 == s { return entry.1.clone() } }
+    ""
+}
+
+pub fn Severity.parse(text: str) -> Severity fails { Refused } {
+    for entry in SEVERITIES { if entry.1 == std.text.ascii_lower_str(text) { return entry.0 } }
+    fail Refused { message: "`$text` is not a severity. Use info, low, medium, high or critical." }
+}
+
+pub fn Severity.rank(s: Severity) -> u64 {
+    for i in 0..SEVERITIES.len() { if SEVERITIES[i].0 == s { return i } }
+    0
+}
+
+/// A remark, which can become a finding.
+@derive(Eq, Show)
+pub struct Note {
+    pub severity: Severity
+    pub text: str
+}
+
+pub struct Outcome {
+    pub page: exon.page.Page
+    pub summary: str
+    pub notes: Vec<Note>
+    /// The module got no answer to explain.
+    pub failed: bool = false
+}
+
+pub fn Outcome.new() -> Outcome { Outcome { page: exon.page.Page.new(), summary: "", notes: [] } }
+
+/// An outcome that is nothing but a reason.
+pub fn Outcome.failure(why: str) -> Outcome {
+    let o = Outcome.new()
+    o.summary = exon.page.clean(why)
+    o.failed = true
+    o.page.line(.Bad, "  $why")
+    o
+}
+
+pub fn Outcome.note(mut o: Outcome, severity: Severity, text: str) { o.notes.push(Note { severity, text: exon.page.clean(text) }) }

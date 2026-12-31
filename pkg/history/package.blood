@@ -1,0 +1,10 @@
+/// `exon.history`: the commands that were run, and how one is found again. Pure: the shell writes
+/// them down, and the programs read the file.
+Package {
+    name: "exon.history"
+    caps: []
+    batches: [
+        Batch { name: "exon.history", include: ["pkg/history/*.blood"], exclude: ["pkg/history/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/history/*_tests.blood"] }
+    ]
+}

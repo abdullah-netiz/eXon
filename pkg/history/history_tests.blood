@@ -1,0 +1,66 @@
+namespace exon.history
+
+priv const DAY: u64 = 86_400
+priv const NOW: u64 = 1_800_000_000
+
+priv fn run_(days: u64, folder: str, command: str, status: u64) -> Entry { Entry { at: NOW - days * DAY, status: .Some(status), ms: 0, folder: folder.clone(), command: command.clone() } }
+
+priv fn sample() -> Book {
+    Book.new([
+        run_(40, "/w/shop", "npm run build", 0), run_(30, "/w/shop", "npm run dev", 0), run_(20, "/w/blog", "npm run dev", 0), run_(10, "/w/blog", "git push origin main", 1)
+        run_(9, "/w/shop/api", "docker compose up -d", 0), run_(3, "/w/shop", "git status", 0), run_(2, "/w/blog", "git status", 0), run_(1, "/w/shop", "ffmpeg -i in.mp4 out.gif", 0), run_(1, "/w/blog", "make deploy", 2)
+    ], read_bash("ls -la\nssh me@example.com\n#1799000000\nhtop\n"))
+}
+
+priv fn found(query: str, scope: Scope, folder: str) -> Vec<str> {
+    let b = sample()
+    [b.known[h.known].command.clone() for h in b.search(query, scope, Place { folder: folder.clone(), project: "/w/shop", now: NOW }, 100)]
+}
+
+test "entries are written and read as they were" {
+    let odd = Entry { at: 5, status: .Some(2), ms: 1_500, folder: "/a b/ü", command: "for i in 1 2\ndo echo \"$$i\t'x'\"; done" }
+    let open = Entry { at: 6, status: .None, ms: 0, folder: "", command: "ls" }
+    assert read(render([odd.clone(), open.clone()])) == [odd.clone(), open.clone()]
+    // Cut off, empty, or something else altogether.
+    assert read("${odd.line()}7${FIELD}0").len() == 1 && read("hello\nworld\n").is_empty() && read("0${FIELD}0${FIELD}0${FIELD}/${FIELD}ls$END").is_empty()
+}
+
+test "Bash's own history is read with and without times" {
+    let e = read_bash("ls\n export KEY=1\n#1799000000\nmake all\n# a comment\n\n#12\n")
+    assert [x.command.clone() for x in e] == ["ls", "make all", "# a comment", "#12"] && [x.at for x in e] == [0, 1_799_000_000, 0, 0]
+}
+
+test "every word counts, in the command or in the folder" {
+    assert found("npm dev", .Everywhere, "/x") == ["npm run dev"]
+    assert found("gif ffmpeg", .Everywhere, "/x") == ["ffmpeg -i in.mp4 out.gif"]
+    assert found("git blog", .Everywhere, "/x") == ["git status", "git push origin main"]
+    assert found("NPM Build", .Everywhere, "/x") == ["npm run build"] && found("npm deploy", .Everywhere, "/x").is_empty()
+}
+
+test "typos are forgiven when nothing else matches" {
+    assert found("gti status", .Everywhere, "/x")[0] == "git status" && found("git stauts", .Everywhere, "/x")[0] == "git status"
+    assert found("dcoker", .Everywhere, "/x") == ["docker compose up -d"] && found("compsoe docker", .Everywhere, "/x") == ["docker compose up -d"]
+}
+
+test "what is used here and lately comes first" {
+    assert found("npm", .Everywhere, "/w/shop")[0] == "npm run dev"
+    assert found("", .Everywhere, "/w/shop")[0] == "git status"
+    // A failure comes after what worked, even if it is as new.
+    let all = found("", .Everywhere, "/x")
+    assert all.index_of("make deploy")? > all.index_of("ffmpeg -i in.mp4 out.gif")? && all.len() == 10
+}
+
+test "scopes leave out the rest" {
+    assert found("", .Here, "/w/blog").len() == 4 && !found("", .Here, "/w/blog").contains("npm run build")
+    assert found("", .Project, "/w/shop").contains("docker compose up -d") && !found("", .Project, "/w/shop").contains("make deploy")
+    let failed = found("", .Failed, "/x")
+    assert failed.len() == 2 && failed.contains("make deploy") && failed.contains("git push origin main")
+    assert found("", .Here, "").is_empty() && Scope.Everywhere.next().next().next().next() is .Everywhere
+}
+
+test "a command is listed once, with its last use in the scope" {
+    let b = sample()
+    let h = b.search("npm run dev", .Here, Place { folder: "/w/shop", project: "", now: NOW }, 5)
+    assert h.len() == 1 && b.known[h[0].known].uses.len() == 2 && b.folder(h[0].last) == "/w/shop" && ago(h[0].last.at, NOW) == "30 d"
+    assert ago(0, NOW) == "" && ago(NOW + 5, NOW) == "just now" && ago(NOW - 7_300, NOW) == "2 h" && ago(NOW - 800 * DAY, NOW) == "2 y"
+}

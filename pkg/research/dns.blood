@@ -1,0 +1,135 @@
+/// What a domain's DNS records say, from the output of `dig`.
+namespace exon.research
+
+@derive(Eq, Show)
+pub struct Record {
+    pub name: str
+    pub ttl: str
+    pub kind: str
+    pub value: str
+}
+
+pub struct Answers {
+    pub records: Vec<Record>
+    /// How each question ended, in the order they were asked: `NOERROR`, `NXDOMAIN`, or `no reply`.
+    pub outcomes: Vec<str>
+}
+
+/// What is asked about a name, in this order. The first one tells whether the name exists.
+priv const KINDS: [str; 8] = ["A", "AAAA", "NS", "MX", "TXT", "SOA", "CAA", "DS"]
+
+pub fn dns_args(t: Target) -> Vec<str> {
+    let args: Vec<str> = ["+noall", "+answer", "+comments", "+ttlunits", "+time=3", "+tries=2"]
+    match t {
+        .Name(name) => {
+            for kind in KINDS {
+                args.push("-q")
+                args.push(name.clone())
+                args.push("-t")
+                args.push(kind.clone())
+            }
+            args.push("-q")
+            args.push("_dmarc.$name")
+            args.push("-t")
+            args.push("TXT")
+        }
+        .Net(net) => {
+            args.push("-x")
+            args.push(net.text())
+        }
+    }
+    args
+}
+
+pub fn read_dig(text: str) -> Answers {
+    let a = Answers { records: [], outcomes: [] }
+    for line in text.lines() {
+        if line.starts_with(";") {
+            if line.contains("no servers could be reached") { a.outcomes.push("no reply") }
+            let at = line.find("status: ") ?? 0
+            if at == 0 { continue }
+            let rest = line[at + 8..line.len()].clone()
+            a.outcomes.push(rest[0..(rest.find(",") ?? rest.len())].clone())
+            continue
+        }
+        let words = [w.clone() for w in line.replace("\t", " ").split(" ") if !w.is_empty()]
+        if words.len() < 5 { continue }
+        let name = words[0].clone()
+        if name.len() > 1 && name.ends_with(".") { name = name[0..name.len() - 1].clone() }
+        a.records.push(Record { name, ttl: words[1].clone(), kind: words[3].clone(), value: std.text.join(words.slice(4, words.len()), " ") })
+    }
+    a
+}
+
+/// The text of a TXT record, whose pieces `dig` prints in quotes.
+priv fn unquoted(value: str) -> str { value.replace("\" \"", "").replace("\"", "") }
+
+priv fn bare(name: str) -> str {
+    let n = std.text.ascii_lower_str(name)
+    if n.ends_with(".") { n[0..n.len() - 1].clone() } else { n }
+}
+
+priv fn Answers.of(a: Answers, name: str, kind: str) -> Vec<str> {
+    [r.value.clone() for r in a.records if r.kind == kind && std.text.ascii_lower_str(r.name) == name]
+}
+
+pub fn Answers.outcome(a: Answers, t: Target) -> Outcome {
+    let o = Outcome.new()
+    let first = a.outcomes.get_cloned(0) ?? "no reply"
+    if first == "no reply" || first == "SERVFAIL" || first == "REFUSED" {
+        return Outcome.failure(if first == "no reply" { "the DNS server did not answer" } else { "the DNS server answered $first" })
+    }
+    let rows: Vec<Vec<exon.page.Span>> = []
+    let shown: Vec<Record> = []
+    for r in a.records {
+        // An alias comes back with every question.
+        if shown.contains(r) || r.kind == "RRSIG" { continue }
+        if [s.clone() for s in shown if s.name == r.name && s.kind == r.kind && s.value == r.value].len() > 0 { continue }
+        shown.push(r.clone())
+        let other = t is .Name(name) && std.text.ascii_lower_str(r.name) != name
+        rows.push([exon.page.span(.Strong, r.kind), exon.page.span(.Plain, if other { "${r.name}  ${r.value}" } else { r.value }), exon.page.span(.Faint, r.ttl)])
+    }
+    o.page.table(rows)
+    if rows.is_empty() { o.page.line(.Faint, "  no records") }
+    o.summary = if first == "NXDOMAIN" { "the name does not exist" } else { exon.page.count(shown.len(), "record") }
+    if t is .Name(name) { a.remarks(name, first, mut o) }
+    o
+}
+
+priv fn Answers.remarks(a: Answers, name: str, first: str, mut o: Outcome) {
+    let aliases = a.of(name, "CNAME")
+    let addresses = [r.value.clone() for r in a.records if r.kind == "A" || r.kind == "AAAA"]
+    if first == "NXDOMAIN" {
+        if aliases.is_empty() { o.note(.Info, "$name does not exist") } else {
+            o.note(.High, "$name points to ${bare(aliases[aliases.len() - 1])}, which does not exist. If anyone can register that name, they control $name.")
+        }
+        return
+    }
+    let inside = [v.clone() for v in addresses if (Net.parse(v) ?? Net { ip: .V4(std.sys.Ipv4Addr.UNSPECIFIED), bits: 0 }).is_private()]
+    if !inside.is_empty() { o.note(.Low, "Public DNS shows an address of a private network: ${std.text.join(inside, ", ")}") }
+
+    let mail = a.of(name, "MX")
+    let takes_mail = [m.clone() for m in mail if m != "0 ."].len() > 0
+    let policies = [unquoted(v) for v in a.of(name, "TXT") if std.text.ascii_lower_str(unquoted(v)).starts_with("v=spf1")]
+    if policies.len() > 1 { o.note(.Low, "There are ${policies.len()} SPF records. Receivers treat more than one as an error.") }
+    if policies.is_empty() {
+        if takes_mail { o.note(.Medium, "No SPF record: receivers can't tell which servers may send mail for $name") }
+    } else if policies[0].ends_with("+all") || policies[0].ends_with(" all") {
+        o.note(.Medium, "The SPF record ends in +all, which lets any server send mail for $name")
+    } else if policies[0].contains("?all") {
+        o.note(.Low, "The SPF record ends in ?all, which asks receivers to do nothing about forged mail")
+    }
+
+    let owner = !a.of(name, "SOA").is_empty()
+    // These belong to the domain itself, not to every name in it.
+    if !owner { return }
+    let dmarc = [std.text.ascii_lower_str(unquoted(v)).replace(" ", "") for v in a.of("_dmarc.$name", "TXT") if std.text.ascii_lower_str(unquoted(v)).starts_with("v=dmarc1")]
+    if dmarc.is_empty() {
+        o.note(if takes_mail { .Medium } else { .Low }, "No DMARC record: receivers aren't told what to do with mail that forges $name")
+    } else if dmarc[0].contains(";p=none") {
+        o.note(.Low, "DMARC only watches (p=none): forged mail is still delivered")
+    }
+    if a.of(name, "CAA").is_empty() { o.note(.Info, "No CAA record: any certificate authority may issue certificates for $name") }
+    if a.of(name, "DS").is_empty() { o.note(.Info, "Not signed with DNSSEC") }
+    if a.of(name, "NS").len() == 1 { o.note(.Low, "Only one name server: if it fails, $name can't be found") }
+}

@@ -1,0 +1,157 @@
+/// The modules that look at files: fingerprints and logs. They touch no target, so they need no case;
+/// with one open, what they show is kept in it.
+namespace exon.cli
+
+/// More files than this in one go is more likely a slip, such as hashing `/`.
+priv const MOST_FILES: u64 = 20_000
+/// Program arguments have a limit, so long lists go in parts.
+priv const FILES_AT_ONCE: u64 = 500
+priv const ENTROPY_BYTES: u64 = 16 * 1024 * 1024
+priv const LOG_LINES: str = "200000"
+priv const JOURNAL_LINES: str = "20000"
+
+pub fn hash(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let a = Args.read(args, [], ["--is", "--known", "--save"])?
+    if a.words.is_empty() { fail Refusal { message: "`hash` needs a file or a folder, for example: exon hash setup.iso" } }
+    let paths = locate()?
+    let files: Vec<str> = []
+    let closed: u64 = 0
+    for w in a.words { closed += collect(w, mut files)? }
+    if closed > 0 { std.sys.Stdio.eprintln("exon: ${exon.page.count(closed, "folder")} may not be opened and ${if closed == 1 { "was" } else { "were" }} left out") }
+    if files.is_empty() { fail Refusal { message: "there are no files in ${a.words[0]}" } }
+    let known: Option<Vec<exon.research.Fingerprint>> = .None
+    if !a.value("--known").is_empty() {
+        let list = a.value("--known")
+        if !std.sys.Fs.exists(list)? { fail Refusal { message: "$list does not exist" } }
+        known = try { .Some(exon.research.read_list(read_text_file(list)?)?) } catch {
+            exon.research.Refused { message } => fail Refusal { message: "$list: $message" }
+            Refusal { message } => fail Refusal { message }
+        }
+    }
+    let expected = a.value("--is")
+    let single = files.len() == 1 && known is .None && a.value("--save").is_empty() && files[0] == a.words[0]
+    if !expected.is_empty() && !single { fail Refusal { message: "--is compares one file" } }
+    if !expected.is_empty() && exon.research.digest_kind(expected) is .None { fail Refusal { message: "`$expected` is not a fingerprint. An MD5, SHA-1 or SHA-2 one has 32 to 128 of the characters 0-9 and a-f." } }
+    let job = begin(usable(open_case(paths)?, today()), "hash", exon.page.clean(std.text.join(a.words, " ")), "sha256sum")?
+    let prints = sums("sha256sum", files)?
+    if prints.len() != files.len() { std.sys.Stdio.eprintln("exon: ${exon.page.count(files.len() - prints.len(), "file")} could not be read") }
+    if prints.is_empty() {
+        write_down(job, exon.research.Outcome.failure("nothing could be read"))?
+        return 1
+    }
+    let o = if single { one_file(prints[0], expected)? } else { exon.research.files_outcome(prints, known) }
+    if !a.value("--save").is_empty() {
+        let list = try { exon.research.render_list(prints)? } catch { exon.research.Refused { message } => fail Refusal { message } }
+        std.sys.Fs.write_atomic(a.value("--save"), std.bytes.of_str(list).view_of())?
+        o.page.gap()
+        o.page.line(.Good, "  saved in ${a.value("--save")}; compare later with: exon hash ${a.words[0]} --known ${a.value("--save")}")
+    }
+    finish(job, o)?
+    // As `cmp` and `sha256sum -c` do: 1 says that something is not as expected.
+    if o.notes.any({ n => n.severity is .High }) || known is .Some(_) && !o.summary.contains(" 0 changed, 0 new, 0 missing") || prints.len() != files.len() { 1 } else { 0 }
+}
+
+priv fn one_file(print: exon.research.Fingerprint, expected: str) -> exon.research.Outcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let kind = run_tool("file", ["-b", "--", print.path.clone()], false)?
+    let compared = if exon.research.digest_kind(expected) is .Some(tool) { one_sum(tool, print.path)? } else { "" }
+    let size = std.sys.Fs.stat(print.path)?
+    let fd = std.sys.Fs.open(print.path, .Read)?
+    let bytes: Result<Vec<u8>, std.sys.IoError> = try { .Ok(std.sys.Fs.read_exact_at(fd, 0, std.num.min(size.len, ENTROPY_BYTES))?) } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    exon.research.Facts {
+        path: print.path.clone(), size: size.len, kind: kind.text.trim(), sha256: print.digest.clone(), sha1: one_sum("sha1sum", print.path)?
+        md5: one_sum("md5sum", print.path)?, entropy: exon.research.entropy(bytes?.view_of()), compared
+    }.outcome(expected)
+}
+
+priv fn one_sum(tool: str, path: str) -> str needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let got = sums(tool, [path.clone()])?
+    if got.is_empty() { "" } else { got[0].digest.clone() }
+}
+
+priv fn sums(tool: str, files: Vec<str>) -> Vec<exon.research.Fingerprint> needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    let out: Vec<exon.research.Fingerprint> = []
+    let at: u64 = 0
+    while at < files.len() {
+        let end = std.num.min(at + FILES_AT_ONCE, files.len())
+        let args: Vec<str> = ["-z", "--"]
+        for i in at..end { args.push(files[i].clone()) }
+        let answer = run_tool(tool, args, false)?
+        for p in exon.research.read_sums(answer.text) { out.push(p.clone()) }
+        if answer.interrupted { break }
+        at = end
+    }
+    out
+}
+
+/// Adds the files at `path`: itself, or everything below a folder. Links are not followed, so a link
+/// back up can't make this endless. Answers how many folders below it could not be opened.
+priv fn collect(path: str, mut into: Vec<str>) -> u64 needs { std.sys.Fs } fails { Refusal } {
+    let waiting: Vec<str> = [path.clone()]
+    let first = true
+    let closed: u64 = 0
+    while waiting.try_pop() is .Some(at) {
+        let kind = try { if first { std.sys.Fs.stat(at)?.kind } else { std.sys.Fs.lstat(at)?.kind } } catch {
+            std.sys.IoError { kind, .. } => {
+                if first { fail Refusal { message: "can't read ${exon.page.clean(at)}: ${describe(kind)}" } }
+                // Gone since its folder was listed.
+                continue
+            }
+        }
+        if kind is .Dir {
+            let entries = try { std.sys.Fs.list(at)? } catch {
+                std.sys.IoError { kind, .. } => {
+                    if first { fail Refusal { message: "can't open ${exon.page.clean(at)}: ${describe(kind)}" } }
+                    closed += 1
+                    continue
+                }
+            }
+            // Taken from the end, so pushed the other way round.
+            for i in 0..entries.len() { waiting.push(std.path.join(at, entries[entries.len() - 1 - i].name)) }
+        } else if kind is .File {
+            into.push(at)
+            if into.len() > MOST_FILES { fail Refusal { message: "there are more than $MOST_FILES files in ${exon.page.clean(path)}. Take a smaller part." } }
+        }
+        first = false
+    }
+    closed
+}
+
+pub fn logs(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let a = Args.read(args, [], ["--find", "--since"])?
+    let paths = locate()?
+    let lines: Vec<str> = []
+    let source = "the system journal"
+    let interrupted = false
+    if a.words.is_empty() {
+        need("journalctl")?
+        let ask: Vec<str> = ["-q", "--no-pager", "-o", "short-iso", "-n", JOURNAL_LINES.clone()]
+        if !a.value("--since").is_empty() { ask.push("--since=${a.value("--since")}") }
+        let answer = run_tool("journalctl", ask, false)?
+        if answer.code != 0 && answer.text.is_empty() { fail Refusal { message: "journalctl gave nothing. Check the time after --since, for example: --since '2 hours ago'" } }
+        interrupted = answer.interrupted
+        lines = answer.text.lines()
+    } else {
+        if !a.value("--since").is_empty() { fail Refusal { message: "--since works for the system journal only" } }
+        for file in a.words {
+            if !std.sys.Fs.exists(file)? { fail Refusal { message: "$file does not exist" } }
+            if std.sys.Fs.stat(file)?.kind is .Dir { fail Refusal { message: "$file is a folder" } }
+            // Old logs are often compressed.
+            let answer = if file.ends_with(".gz") { run_tool("zcat", ["--", file.clone()], false)? } else { run_tool("tail", ["-n", LOG_LINES.clone(), "--", file.clone()], false)? }
+            if answer.code != 0 && answer.text.is_empty() { fail Refusal { message: "$file can't be read" } }
+            for line in answer.text.lines() { lines.push(line.clone()) }
+        }
+        source = exon.page.clean(std.text.join(a.words, " "))
+    }
+    let job = begin(usable(open_case(paths)?, today()), "logs", source, "")?
+    let o = exon.research.logs_outcome(lines, a.value("--find"))
+    if interrupted { o.summary = "stopped" }
+    finish(job, o)?
+    if interrupted { INTERRUPTED } else { 0 }
+}

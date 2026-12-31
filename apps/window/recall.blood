@@ -1,0 +1,272 @@
+/// Searching the commands that were run: Ctrl+Shift+H, type a few letters, Enter puts the command at
+/// the prompt.
+namespace exon.window
+
+priv const RECALL_ROWS: u64 = 14
+/// Past this size the file is cut down to its newer half when EXON starts.
+priv const MOST_HISTORY: u64 = 8 * 1024 * 1024
+/// Enough to scroll through; whoever needs more types another word.
+priv const MOST_HITS: u64 = 200
+
+/// One line of the list.
+@derive(Eq, Show)
+pub struct Remembered {
+    pub command: str
+    /// Where it last ran, as the status bar writes it.
+    pub folder: str
+    pub ago: str
+    pub failed: bool
+}
+
+/// The search, while it is open.
+pub struct Recall {
+    /// The pane that gets the command.
+    pub origin: u64
+    pub query: str
+    pub scope: exon.history.Scope
+    pub hits: Vec<Remembered>
+    pub selected: u64
+    /// How many different commands there are.
+    pub known: u64
+    /// What stood at the prompt already, which the picked command replaces.
+    pub typed: bool
+}
+
+/// Beside the hits comes a last line that asks the assistant, once there is something to ask for.
+pub fn Recall.lines(r: Recall) -> u64 { r.hits.len() + (if r.query.trim().is_empty() { 0 } else { 1 }) }
+
+pub fn Recall.step(mut r: Recall, down: bool, by: u64) {
+    let n = r.lines()
+    if n == 0 { return }
+    r.selected = if down {
+        if r.selected == n - 1 { 0 } else { std.num.min(r.selected + by, n - 1) }
+    } else if r.selected == 0 { n - 1 } else { r.selected - std.num.min(by, r.selected) }
+}
+
+/// Makes the file ready for the shells to add to: only this user can read it, commands that hold a
+/// password are gone, and it doesn't grow without end.
+priv fn prepare_history(mut app: App) needs { std.sys.Fs, std.Log } {
+    let path = app.home.history.clone()
+    if !app.frame.settings.history { app.home.history = "" }
+    try {
+        std.sys.Fs.make_dir_all(app.home.state)?
+        if !std.sys.Fs.exists(path)? { write_private(path, "")? }
+        // One EXON at a time: another that is open may be adding to it. The keeper holds the lock.
+        if app.keeper is .None { return }
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of())
+        let entries = exon.history.read(text)
+        let kept = [e.clone() for e in entries if exon.assistant.hide(e.command).1 == 0]
+        if text.len() > MOST_HISTORY { kept = kept.slice(kept.len() / 2, kept.len()) }
+        if kept.len() != entries.len() { replace_private(path, exon.history.render(kept))? }
+    } catch { e => report_io("could not prepare the command history", e) }
+}
+
+/// Opens the search for a pane, starting from what is typed at its prompt.
+priv fn open_recall(mut app: App, origin: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let .Some(i) = app.frame.pane_index(origin) else { return }
+    let own = std.text.from_utf8_lossy((std.sys.Fs.read(std.path.join(app.home.state, "history")) ?? []).view_of())
+    let bash = std.text.from_utf8_lossy((std.sys.Fs.read(std.sys.Env.var_non_empty("HISTFILE") ?? std.path.join(app.home.dir, ".bash_history")) ?? []).view_of())
+    app.book = exon.history.Book.new(exon.history.read(own), exon.history.read_bash(bash))
+    let typed = typed_so_far(mut app.frame.panes[i])
+    app.frame.commands = .None
+    app.frame.recall = .Some(Recall { origin, query: typed.clone(), scope: .Everywhere, hits: [], selected: 0, known: app.book.known.len(), typed: !typed.is_empty() })
+    search_again(mut app)
+}
+
+/// What the person has typed at the prompt but not entered.
+pub fn typed_so_far(mut p: Pane) -> str {
+    if p.state.term.is_alt_screen() || !(p.launch is .Shell) { return "" }
+    let n = p.state.term.prompt_marks_len()
+    if n == 0 { return "" }
+    let .Some(m) = p.state.term.prompt_mark_at(n - 1) else { return "" }
+    // Anything else means that a command is running.
+    if !(m.phase is .Input) { return "" }
+    plain_line(between(mut p, point(m), last_point(p))).trim()
+}
+
+priv fn search_again(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(open) = app.frame.recall else { return }
+    let r = Recall { origin: open.origin, query: open.query.clone(), scope: open.scope, hits: [], selected: 0, known: open.known, typed: open.typed }
+    let folder = if app.frame.pane_index(r.origin) is .Some(i) { app.frame.panes[i].cwd.clone() } else { "" }
+    let now = (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+    let place = exon.history.Place { folder: folder.clone(), project: project_of(app, folder), now }
+    for h in app.book.search(r.query, r.scope, place, MOST_HITS) {
+        r.hits.push(Remembered {
+            command: app.book.known[h.known].command.clone(), folder: short_cwd(app.book.folder(h.last), app.home.dir), ago: exon.history.ago(h.last.at, now)
+            failed: exon.history.is_failure(h.last.status)
+        })
+    }
+    app.frame.recall = .Some(r)
+    mark_main(mut app)
+}
+
+/// The top folder of the Git project around a folder.
+priv fn project_of(app: App, folder: str) -> str needs { std.sys.Fs } {
+    let at = folder.clone()
+    while at.len() > 1 && at != app.home.dir {
+        if std.sys.Fs.exists(std.path.join(at, ".git")) ?? false { return at }
+        at = std.path.parent(at) ?? ""
+    }
+    // A project need not use Git: the workspace knows its folder too.
+    if app.frame.workspace_of(app.frame.workspace) is .Some(w) {
+        let own = w.path(app.home.dir)
+        if folder == own || folder.starts_with("$own/") { return own }
+    }
+    ""
+}
+
+/// Takes every key and click while the search is open.
+priv fn recall_input(mut app: App, shells: view Shells, ev: ui.engine.HostEvent, text: str, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let .Some(open) = app.frame.recall else { return }
+    let mods = ui.terminal.mods_from_host_for(ev.mods, .Other)
+    let query = open.query.clone()
+    let scope = open.scope
+    let selected = open.selected
+    if ev.kind == ui.engine.EV_KEY {
+        if ev.a == ui.engine.HOST_KEY_ESCAPE || chord_from(ev) is .Some(chord) && app.frame.settings.keys.find(chord) == .Some(.History) {
+            close_recall(mut app)
+            return
+        }
+        match ev.a {
+            ui.engine.HOST_KEY_ENTER => {
+                take_remembered(mut app, shells, selected, now)
+                return
+            }
+            ui.engine.HOST_KEY_TAB => scope = scope.next()
+            ui.engine.HOST_KEY_UP | ui.engine.HOST_KEY_DOWN | ui.engine.HOST_KEY_PAGE_UP | ui.engine.HOST_KEY_PAGE_DOWN => {
+                let page = ev.a == ui.engine.HOST_KEY_PAGE_UP || ev.a == ui.engine.HOST_KEY_PAGE_DOWN
+                move_recall(mut app, ev.a == ui.engine.HOST_KEY_DOWN || ev.a == ui.engine.HOST_KEY_PAGE_DOWN, if page { RECALL_ROWS } else { 1 })
+                return
+            }
+            ui.engine.HOST_KEY_BACKSPACE => query = if mods.ctrl { "" } else { without_last(query) }
+            ui.engine.HOST_KEY_SPACE => query.push(" ")
+            _ => return
+        }
+    } else if ev.kind == ui.engine.EV_TEXT && !mods.alt && ev.b >= 32 {
+        std.text.push_scalar(mut query, ev.b.to_u32())
+    } else if ev.kind == ui.engine.EV_COMMIT {
+        query.push(plain_line(text))
+    } else if ev.kind == ui.engine.EV_SCROLL {
+        if ev.b != 0 { move_recall(mut app, ev.b < 0, 1) }
+        return
+    } else if ev.kind == ui.engine.EV_DOWN {
+        let x = app.windows[0].x
+        let y = app.windows[0].y
+        if app.frame.recall_line_at(open, x, y) is .Some(at) { take_remembered(mut app, shells, at, now) } else if !holds(app.frame.recall_rect(open), x, y) { close_recall(mut app) }
+        return
+    } else {
+        return
+    }
+    app.frame.recall = .Some(Recall { origin: open.origin, query, scope, hits: [], selected: 0, known: open.known, typed: open.typed })
+    search_again(mut app)
+}
+
+priv fn move_recall(mut app: App, down: bool, by: u64) {
+    let .Some(open) = app.frame.recall else { return }
+    let r = open.clone()
+    r.step(down, by)
+    app.frame.recall = .Some(r)
+    mark_main(mut app)
+}
+
+priv fn close_recall(mut app: App) {
+    app.frame.recall = .None
+    app.book = exon.history.Book.new([], [])
+    mark_main(mut app)
+}
+
+/// Puts the chosen command at the prompt, or hands the question to the assistant.
+priv fn take_remembered(mut app: App, shells: view Shells, at: u64, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let .Some(open) = app.frame.recall else { return }
+    let origin = open.origin
+    let typed = open.typed
+    let query = open.query.trim()
+    let command = if at < open.hits.len() { open.hits[at].command.clone() } else { "" }
+    close_recall(mut app)
+    if command.is_empty() {
+        if !query.is_empty() { ask_beside(mut app, shells, origin, ["--history", query], now) }
+        return
+    }
+    put_at_prompt(mut app, shells, origin, command, typed, now)
+}
+
+/// Writes a command at a shell's prompt and leaves Enter to the person. In a pane that runs something
+/// else it goes to a new shell instead.
+priv fn put_at_prompt(mut app: App, shells: view Shells, origin: u64, command: str, replace: bool, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let target = origin
+    let clear = replace
+    let ready = app.frame.pane_index(origin) is .Some(i) && app.frame.panes[i].launch is .Shell && app.frame.panes[i].running && !app.frame.panes[i].state.term.is_alt_screen()
+    if !ready {
+        if !new_tab(mut app, shells, "", now) { return }
+        target = app.frame.current() ?? 0
+        clear = false
+    }
+    // To the end of the line, then delete back to its start.
+    if clear { send(shells, target, std.bytes.Bytes.from_vec(std.bytes.of_str("\x05\x15"))) }
+    let .Some(i) = app.frame.pane_index(target) else { return }
+    let actions: Vec<ui.terminal.PaneAction> = []
+    app.frame.panes[i].state.handle_input(.Paste(command.clone()), now, mut actions)
+    dispatch(mut app, shells, target, move actions, now, false)
+}
+
+// Drawing
+
+/// How many lines show at once.
+pub fn Frame.recall_rows(f: Frame, r: Recall) -> u64 {
+    let room = std.num.clamp(((f.h - 170.0) / PALETTE_ROW).to_u64(), 3, RECALL_ROWS)
+    std.num.clamp(r.lines(), 1, room)
+}
+
+pub fn Frame.recall_rect(f: Frame, r: Recall) -> ui.Rect {
+    let w = std.f32.min(820.0, f.w - 24.0)
+    ui.Rect.new((f.w - w) / 2.0, 64.0, w, PALETTE_HEAD + PALETTE_ROW * f.recall_rows(r).to_f32() + PALETTE_FOOT)
+}
+
+priv fn recall_scroll(r: Recall, rows: u64) -> u64 { if r.selected < rows { 0 } else { r.selected + 1 - rows } }
+
+pub fn Frame.recall_line_at(f: Frame, r: Recall, x: f32, y: f32) -> Option<u64> {
+    let at = f.recall_rect(r)
+    let top = at.y + PALETTE_HEAD
+    if x < at.x || x >= at.x + at.w || y < top { return .None }
+    let row = ((y - top) / PALETTE_ROW).to_u64()
+    let i = recall_scroll(r, f.recall_rows(r)) + row
+    if row < f.recall_rows(r) && i < r.lines() { .Some(i) } else { .None }
+}
+
+priv fn recall_layer(f: Frame, recall: Recall, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let r = f.recall_rect(recall)
+    let rows = f.recall_rows(recall)
+    let help = if recall.selected >= recall.hits.len() && recall.lines() > 0 { "Enter: ask, after you have seen what is sent   Esc: close" } else { "Enter: put it at your prompt   Tab: ${recall.scope.next().title()}   Esc: close" }
+    let count = "${recall.hits.len()}${if recall.hits.len() == MOST_HITS { "+" } else { "" }} of ${recall.known}"
+    search_box(f, r, BoxText { name: "recall", typed: recall.query.clone(), empty: "Search the commands you ran, by any word or folder", help, count, aside: 130.0 }, mut v) { mut v =>
+        // The scope stands where the eye is while typing.
+        label(mut v, r.x + 16.0, r.y + 15.0, r.w - 32.0, recall.scope.title(), SMALL, if recall.scope is .Everywhere { p.text_faint } else { p.accent }, .Right)
+        let first = recall_scroll(recall, rows)
+        for n in 0..rows {
+            let i = first + n
+            if i >= recall.lines() { break }
+            let line = ui.Rect.new(r.x + 1.0, r.y + PALETTE_HEAD + PALETTE_ROW * n.to_f32(), r.w - 2.0, PALETTE_ROW)
+            let on = i == recall.selected
+            if on { fill(mut v, line.x, line.y, line.w, line.h, p.accent, 1.0) }
+            let ink_of = if on { p.bg } else { p.text }
+            if i == recall.hits.len() {
+                label(mut v, line.x + 15.0, line.y + 5.0, line.w - 30.0, fit("Ask the assistant to find: ${recall.query.trim()}", line.w - 30.0, SMALL), SMALL, if on { p.bg } else { p.text_dim }, .Left)
+                continue
+            }
+            let hit = recall.hits[i]
+            let where_ = if hit.ago.is_empty() { hit.folder.clone() } else if hit.folder.is_empty() { hit.ago.clone() } else { "${fit(hit.folder, 190.0, SMALL)}  ${hit.ago}" }
+            let room = line.w - 44.0 - exon.page.width(where_).to_f32() * SMALL * 0.6
+            if hit.failed { fill(mut v, line.x + 5.0, line.y + 9.0, 5.0, 5.0, if on { p.bg } else { p.danger }, 1.0) }
+            label(mut v, line.x + 15.0, line.y + 5.0, room, fit(plain_line(hit.command.replace("\n", " ; ")), room, SMALL), SMALL, ink_of, .Left)
+            label(mut v, line.x + 15.0, line.y + 5.0, line.w - 30.0, where_, SMALL, if on { p.bg } else { p.text_dim }, .Right)
+        }
+        if recall.lines() == 0 { label(mut v, r.x + 16.0, r.y + PALETTE_HEAD + 6.0, r.w - 32.0, "Nothing yet ${recall.scope.title()}", SMALL, p.text_dim, .Left) }
+    }
+}

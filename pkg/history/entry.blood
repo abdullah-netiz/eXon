@@ -1,0 +1,63 @@
+/// One command as it was run, and the file that EXON's shell hook adds it to.
+///
+/// Fields are separated by the character US and entries end with RS, two control characters made for
+/// this, so that a command may hold quotes, tabs and new lines as they are.
+namespace exon.history
+
+pub const FIELD: str = "\x1f"
+pub const END: str = "\x1e"
+
+@derive(Eq, Show)
+pub struct Entry {
+    /// Seconds since 1970, or 0 when nobody noted it.
+    pub at: u64
+    pub status: Option<u64>
+    /// How long it ran.
+    pub ms: u64
+    pub folder: str
+    pub command: str
+}
+
+/// Reads EXON's file. A line that was cut short, or that another program wrote, is left out.
+pub fn read(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for part in text.split(END) {
+        let fields = part.trim().split(FIELD)
+        if fields.len() != 5 { continue }
+        let at = std.num.parse_u64(fields[0]) ?? 0
+        let command = fields[4].trim()
+        if at == 0 || command.is_empty() { continue }
+        let status: Option<u64> = try { .Some(std.num.parse_u64(fields[1])?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+        out.push(Entry { at, status, ms: std.num.parse_u64(fields[2]) ?? 0, folder: fields[3].clone(), command })
+    }
+    out
+}
+
+pub fn Entry.line(e: Entry) -> str { "${e.at}$FIELD${if e.status is .Some(n) { "$n" } else { "" }}$FIELD${e.ms}$FIELD${e.folder}$FIELD${e.command}$END\n" }
+
+pub fn render(entries: Vec<Entry>) -> str {
+    let out = ""
+    for e in entries { out.push(e.line()) }
+    out
+}
+
+/// Reads `~/.bash_history`, the oldest first. Times stand there only if the person asked Bash for them,
+/// as `#1798750200` on a line of their own. Bash may keep a command typed after a space; it was meant
+/// to stay out of sight, so it does here.
+pub fn read_bash(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let at: u64 = 0
+    for line in text.lines() {
+        if line.starts_with("#") && line.len() >= 10 {
+            let stamp = std.num.parse_u64(line[1..line.len()]) ?? 0
+            if stamp > 0 {
+                at = stamp
+                continue
+            }
+        }
+        let command = line.trim()
+        if !command.is_empty() && !line.starts_with(" ") { out.push(Entry { at, status: .None, ms: 0, folder: "", command }) }
+        at = 0
+    }
+    out
+}

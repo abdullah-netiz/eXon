@@ -56,14 +56,21 @@ pub struct Frame {
     pub vitals: Vitals
     /// Every open pane: those in tabs and those in windows of their own.
     pub panes: Vec<Pane>
+    /// The tabs of the workspace on screen.
     pub tabs: Vec<Tab>
     pub active: u64
+    /// The name of the workspace on screen.
+    pub workspace: str
+    pub shelves: Vec<Shelf>
+    /// Those in the person's file.
+    pub workspaces: Vec<exon.workspaces.Workspace>
     /// The home folder, which the status bar writes as `~`.
     pub home: str
     pub keywords: Vec<str>
     pub servers: Vec<exon.servers.Server>
     /// The last answer from each server that was looked at.
     pub seen: Vec<Seen>
+    pub research: CaseView
     pub panels: bool
     /// Panels in windows of their own.
     pub popped: Vec<exon.settings.Panel>
@@ -74,6 +81,8 @@ pub struct Frame {
     pub hint: str
     /// The palette, while it is open.
     pub commands: Option<Commands>
+    /// The search in the command history, while it is open.
+    pub recall: Option<Recall> = .None
     pub boot: exon.boot.Frame
 }
 
@@ -182,6 +191,7 @@ priv fn main_window(f: Frame, mut v: ui.View<Msg>) {
     for pane in placed { terminal(f, pane.id, inside(pane.rect), mut v) }
     if f.focused { for pane in placed { if pane.id == current { inner_light(f, mut v, ui.Rect.new(pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h)) } } }
     if f.commands is .Some(c) { commands_layer(f, c, mut v) }
+    if f.recall is .Some(r) { recall_layer(f, r, mut v) }
     if f.boot.cover > 0.0 { boot_layer(f, mut v) }
 }
 
@@ -198,6 +208,7 @@ priv fn top_bar(f: Frame, mut v: ui.View<Msg>) {
     let p = f.palette
     lit_label(f, mut v, 12.0, 8.0, 60.0, "EXON", 13.0, p.accent, .Left)
     label(mut v, 62.0, 10.0, 200.0, "// ${f.date}", SMALL, p.text_faint, .Left)
+    draw_chips(f, mut v)
     label(mut v, 260.0, 10.0, f.w - 272.0, f.hint, TINY, p.text_dim, .Right)
     fill(mut v, 0.0, BAR - 2.0, f.w, 1.0, p.border, 1.0)
     halo(f, mut v, ui.Rect.new(12.0, BAR - 3.0, 38.0, 3.0), p.accent, 7)

@@ -5,6 +5,7 @@
 /// about = "See through a target"
 /// steps = ["dig +short {target}", "nmap -sV {target}"]
 /// confirm = true
+/// scan = "target"
 /// ```
 ///
 /// One bad keyword never takes the others down: `parse` returns the good ones and says what is
@@ -33,6 +34,8 @@ pub struct Keyword {
     pub steps: Vec<Step>
     pub params: Vec<Param>
     pub rules: Rules
+    /// The value that is a target to test, or empty. It is held against the open case first.
+    pub scan: str
 }
 
 /// Something wrong in the file. `name` is empty when the file itself can't be read as TOML.
@@ -76,7 +79,7 @@ pub fn Keyword.usage(k: Keyword) -> str {
 }
 
 /// Builds a keyword from the commands a person typed.
-pub fn Keyword.new(name: str, about: str, commands: [str], rules: Rules) -> Keyword fails { TemplateError } {
+pub fn Keyword.new(name: str, about: str, commands: [str], rules: Rules, scan: str = "") -> Keyword fails { TemplateError } {
     if name_problem(name) is .Some(message) { fail TemplateError { message } }
     let steps: Vec<Step> = []
     let params: Vec<Param> = []
@@ -87,7 +90,8 @@ pub fn Keyword.new(name: str, about: str, commands: [str], rules: Rules) -> Keyw
         steps.push(Step { text, script })
     }
     if steps.is_empty() { fail TemplateError { message: "it needs at least one command" } }
-    Keyword { name: name.clone(), about: about.clone(), steps, params, rules }
+    if !scan.is_empty() && !(params.any { p => p.name == scan }) { fail TemplateError { message: "`scan` names {$scan}, which no step uses" } }
+    Keyword { name: name.clone(), about: about.clone(), steps, params, rules, scan: scan.clone() }
 }
 
 pub fn Book.find(b: Book, name: str) -> Option<Keyword> {
@@ -134,6 +138,7 @@ pub fn render(k: Keyword) -> str {
     if !k.about.is_empty() { out.push("about = ${toml.format_toml_string(k.about)}\n") }
     if k.rules.confirm { out.push("confirm = true\n") }
     if k.rules.keep_going { out.push("keep_going = true\n") }
+    if !k.scan.is_empty() { out.push("scan = ${toml.format_toml_string(k.scan)}\n") }
     out.push("steps = [\n")
     for step in k.steps { out.push("    ${toml.format_toml_string(step.text)},\n") }
     out.push("]\n")
@@ -144,12 +149,14 @@ priv fn read_keyword(name: str, value: toml.Value) -> Keyword fails { TemplateEr
     let .Table(fields) = value else { fail TemplateError { message: "expected a [$name] section" } }
     let about = ""
     let rules = Rules {}
+    let scan = ""
     let commands: Vec<str> = []
     for field in fields {
         match field.key {
             "about" => about = value.get_str("about") ?? wrong("about", "text")?
             "confirm" => rules.confirm = value.get_bool("confirm") ?? wrong_flag("confirm")?
             "keep_going" => rules.keep_going = value.get_bool("keep_going") ?? wrong_flag("keep_going")?
+            "scan" => scan = value.get_str("scan") ?? wrong("scan", "the name of a value, like \"target\"")?
             "steps" => {
                 let .Array(items) = field.value else { fail TemplateError { message: "`steps` must be a list of commands" } }
                 for item in items {
@@ -161,7 +168,7 @@ priv fn read_keyword(name: str, value: toml.Value) -> Keyword fails { TemplateEr
             _ => fail TemplateError { message: "unknown setting `${field.key}`" }
         }
     }
-    Keyword.new(name, about, commands.view_of(), rules)?
+    Keyword.new(name, about, commands.view_of(), rules, scan)?
 }
 
 priv fn wrong(field: str, want: str) -> str fails { TemplateError } {

@@ -27,12 +27,22 @@ priv struct App {
     theme_for_now: Option<str>
     boot: exon.boot.Boot
     boot_step: u64 = 0
+    /// The process that plays the startup sound.
+    playing: Option<u64> = .None
     /// Numbers tabs, panes and windows alike. Never reused, so a late message can't reach a newcomer.
     next_id: u64 = 1
     /// The divider being dragged.
     dragging: Option<exon.layout.Divider> = .None
     /// The pane the mouse button went down in, which gets the pointer until it is released.
     grabbed: Option<u64> = .None
+    /// Conversations with the assistant.
+    asking: Vec<Asking>
+    /// The workspace to go to, because the last pane of the one on screen has ended.
+    emptied: Option<str> = .None
+    /// Commands for shells that are still starting.
+    pending: Vec<Pending>
+    /// What the open search looks through; empty while it is closed.
+    book: exon.history.Book
     keeper: Option<Keeper> = .None
     /// The arrangement may differ from what `keeper` last wrote.
     remember: bool = false
@@ -89,6 +99,7 @@ priv fn start(o: Options) -> u8
     }
     let app = open_app(o, move home, text)
     if !unreadable.is_empty() { app.frame.problem = unreadable }
+    if app.boot.glitches() && !app.offscreen && app.windows[0].sh.is_open() { app.playing = play_startup(app.home, app.boot.seed(), app.frame.settings.effects.sound) }
     if !app.windows[0].sh.is_open() {
         std.sys.Stdio.eprintln("exon-window: could not open a window. EXON needs a Vulkan driver and a Wayland or X11 session.")
         return 1
@@ -167,6 +178,7 @@ priv fn close_windows(mut app: App) needs { ui.WindowHost } {
 priv fn files_of(app: App) -> Files {
     Files {
         keywords: app.home.keywords_file.clone(), servers: app.home.servers_file.clone(), ssh_config: app.home.ssh_config.clone()
+        workspaces: app.home.workspaces_file.clone(), cases: app.home.cases.clone(), current_case: std.path.join(app.home.state, "case")
         settings: app.home.settings_file.clone(), settings_text: app.settings_text.clone()
     }
 }
@@ -186,11 +198,11 @@ priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.Windo
         worn: settings.colors.clone(), font_pt: settings.font_size, settings_text: text.clone(), theme_for_now: o.theme.clone()
         color_icons: main.sh.has_cap(ui.CAP_ICONS)
         frame: Frame {
-            w: o.width, h: o.height, focused: true, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0
-            home: home.dir.clone(), keywords: [], servers: [], seen: [], panels: settings.show_panels, popped: [], boot: boot.frame(now)
+            w: o.width, h: o.height, focused: true, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0, workspace: exon.workspaces.MAIN.clone(), shelves: [], workspaces: []
+            home: home.dir.clone(), keywords: [], servers: [], seen: [], research: CaseView.none(), panels: settings.show_panels, popped: [], boot: boot.frame(now)
             problem: problem_line(problems), hint: palette_hint(settings.keys), commands: .None, settings
         }
-        windows: [main], home, boot, offscreen
+        windows: [main], home, boot, offscreen, asking: [], pending: [], book: exon.history.Book.new([], [])
     }
 }
 
@@ -198,7 +210,9 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
     needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.Log }
 {
     let started = std.sys.Clock.now()
-    if app.keeper is .Some(k) && read_session(k.text) is .Some(s) { restore(mut app, shells, s, started) }
+    prepare_history(mut app)
+    app.frame.workspaces = read_workspaces(app.home.workspaces_file)
+    if app.keeper is .Some(k) && read_session(k.text) is .Some(s) { resume(mut app, shells, s, started) }
     if app.frame.tabs.is_empty() && !new_tab(mut app, shells, "", started) { return 1 }
     let events = std.buf.filled<ui.engine.HostEvent>(EVENTS, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let ime = std.buf.filled<u8>(1024, 0)
@@ -206,6 +220,8 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
     while !app.quitting {
         let now = std.sys.Clock.now()
         apply_shell_events(mut app, shells, now)
+        if std.mem.take(mut app.emptied) is .Some(name) { open_workspace(mut app, shells, name, now) }
+        send_pending(mut app, shells, now)
         if take_snapshot(mut app, feed) is .Some(text) && text != app.settings_text { reload(mut app, shells, text, now) }
         share_checks(mut app, checks)
         update_clock(mut app)
@@ -219,6 +235,24 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
                 typed = true
                 if app.frame.current() is .Some(id) { send(shells, id, std.bytes.Bytes.from_vec(std.bytes.of_str("${o.typed}\r"))) }
             }
+            // Late, so that what it searches has been read.
+            if o.palette is .Some(query) && app.frame.commands is .None && age > o.shot_ms * MS / 2 {
+                open_commands(mut app)
+                if app.frame.commands is .Some(open) {
+                    let c = open.clone()
+                    c.picker.write(query)
+                    app.frame.commands = .Some(c)
+                }
+            }
+            if o.search is .Some(query) && app.frame.recall is .None && age > o.shot_ms * MS / 2 && app.frame.current() is .Some(id) {
+                open_recall(mut app, id)
+                if app.frame.recall is .Some(open) {
+                    let r = open.clone()
+                    r.query = query.clone()
+                    app.frame.recall = .Some(r)
+                    search_again(mut app)
+                }
+            }
             if age >= o.shot_ms * MS { return if picture(mut app, o.screenshot ?? "") { 0 } else { 1 } }
             std.sys.Clock.sleep(std.time.millis(10))
             continue
@@ -228,6 +262,7 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
         listen(mut app, shells, mut events, mut ime)
     }
     remember(mut app, std.sys.Clock.now(), true)
+    for q in app.asking { forget(q) }
     0
 }
 
@@ -276,10 +311,15 @@ priv fn take_snapshot(mut app: App, feed: view std.sync.Shared<std.sync.Mutex<Fe
         (f.latest.try_remove(0), f.settings.try_remove(0))
     })
     if move got is .Some(s) {
-        let Snapshot { vitals, keywords, servers } = move s
+        let Snapshot { vitals, keywords, servers, research, workspaces } = move s
         take_servers(mut app, servers)
         app.frame.vitals = move vitals
         app.frame.keywords = move keywords
+        app.frame.research = move research
+        if workspaces != app.frame.workspaces {
+            app.frame.workspaces = move workspaces
+            mark_main(mut app)
+        }
         mark_panels(mut app, exon.settings.panels())
     }
     text

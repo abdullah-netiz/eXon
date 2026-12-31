@@ -1,0 +1,235 @@
+/// The modules that look at a target: DNS, websites, ports, networks and packets.
+///
+/// Each one runs a well-known tool and explains its answer. All but `dns` reach the target, so they
+/// only work on what the open case allows. `dns` asks your own DNS server and not the target.
+namespace exon.cli
+
+priv const MOST_HOPS: u64 = 10
+priv const MOST_PACKETS: str = "200000"
+
+pub fn dns(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let a = Args.read(args, [], [])?
+    let target = one_target(a, "dns", "example.com")?
+    if target is .Net(net) && !net.is_single() { fail Refusal { message: "look up one address at a time" } }
+    need("dig")?
+    let open = usable(open_case(locate()?)?, today())
+    let questions = exon.research.dns_args(target)
+    let job = begin(open, "dns", target.text(), "dig ${std.text.join(questions, " ")}")?
+    let answer = run_tool("dig", questions, false)?
+    finish(job, stopped_or(answer, exon.research.read_dig(answer.text).outcome(target)))?
+    if answer.interrupted { INTERRUPTED } else if answer.code == 0 { 0 } else { 1 }
+}
+
+pub fn http(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let a = Args.read(args, [], [])?
+    if a.words.len() != 1 { fail Refusal { message: "`http` needs one web address, for example: exon http https://example.com" } }
+    let paths = locate()?
+    let url = try { exon.research.Url.parse(a.words[0])? } catch { exon.research.Refused { message } => fail Refusal { message } }
+    need("curl")?
+    let first = url.text()
+    let allowed = permit(paths, target_of(url.host)?, "http")?
+    let own = allowed.own
+    let job = begin(allowed.open, "http", first, "curl $first")?
+    let replies: Vec<exon.research.Reply> = []
+    let stopped = ""
+    let interrupted = false
+    while true {
+        let answer = run_tool("curl", exon.research.curl_args(url, allowed.addresses.get_cloned(0), false), false)?
+        interrupted = answer.interrupted
+        let read: Result<exon.research.Reply, exon.research.Refused> = try { .Ok(exon.research.read_reply(url, answer.text)?) } catch { r => .Err(r) }
+        // Status 60: the certificate can't be trusted. Look again anyway, and say so.
+        if read is .Err(why) && answer.code == 60 {
+            let again = run_tool("curl", exon.research.curl_args(url, allowed.addresses.get_cloned(0), true), false)?
+            read = try {
+                let r = exon.research.read_reply(url, again.text)?
+                r.distrust = why.message.clone()
+                .Ok(r)
+            } catch { r => .Err(r) }
+        }
+        match read {
+            .Err(why) => {
+                stopped = "${url.text()}: ${why.message}"
+                break
+            }
+            .Ok(r) => {
+                replies.push(r.clone())
+                if !r.is_redirect() { break }
+                if replies.len() == MOST_HOPS {
+                    stopped = "gave up after $MOST_HOPS redirects"
+                    break
+                }
+                // Every hop is held against the case like a new target.
+                try {
+                    url = r.url.follow(r.header("location") ?? "")?
+                    allowed = permit(paths, exon.research.Target.parse(url.host)?, "")?
+                    // Otherwise a website could make EXON knock on doors that only this computer can reach.
+                    if allowed.own && !own { fail Refusal { message: "a website has no business sending you to ${url.host}, which is this computer" } }
+                } catch {
+                    exon.research.Refused { message } => {
+                        stopped = "not followed: $message"
+                        break
+                    }
+                    Refusal { message } => {
+                        stopped = "not followed: ${message.lines()[0]}"
+                        break
+                    }
+                }
+            }
+        }
+    }
+    let o = if replies.is_empty() { exon.research.Outcome.failure(stopped) } else { exon.research.web_outcome(replies, stopped, today()) }
+    if interrupted { o.summary = "stopped" }
+    finish(job, o)?
+    if interrupted { INTERRUPTED } else if replies.is_empty() { 1 } else { 0 }
+}
+
+pub fn ports(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let a = Args.read(args, ["--fast"], ["--ports"])?
+    let target = one_target(a, "ports", "web01.example.com")?
+    let which = if a.value("--ports").is_empty() { "" } else { try { exon.research.read_ports(a.value("--ports"))? } catch { exon.research.Refused { message } => fail Refusal { message } } }
+    let paths = locate()?
+    need("nmap")?
+    let p = permit(paths, target, "ports")?
+    if p.addresses.is_empty() { fail Refusal { message: "${target.text()} was not found" } }
+    // The address that was checked, not the name, which could lead somewhere else a moment later.
+    let net = p.addresses[0]
+    let scan_args = exon.research.port_args(net, which, exclusions(p, net, "ports")?, !a.has("--fast"))
+    let before = last_scan(p.open, "ports", target.text())?
+    let job = begin(p.open, "ports", target.text(), "nmap ${std.text.join(scan_args, " ")}")?
+    let answer = run_tool("nmap", scan_args, true)?
+    let scan = exon.research.read_nmap(answer.text)
+    keep_raw(job, "xml", answer.text)?
+    let o = scan.ports_outcome(before)
+    if target is .Name(_) && p.addresses.len() > 1 { o.page.line(.Faint, "  ${target.text()} has ${p.addresses.len()} addresses; this is the first") }
+    finish(job, o)?
+    result_of(answer, scan)
+}
+
+pub fn discover(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let a = Args.read(args, [], [])?
+    let target = one_target(a, "discover", "192.168.1.0/24")?
+    let .Net(net) = target else { fail Refusal { message: "`discover` needs a range of addresses, for example 192.168.1.0/24" } }
+    let paths = locate()?
+    need("nmap")?
+    let p = permit(paths, target, "discover")?
+    let exclude = exclusions(p, net, "discover")?
+    let scan_args = exon.research.discover_args(net, exclude)
+    let job = begin(p.open, "discover", target.text(), "nmap ${std.text.join(scan_args, " ")}")?
+    let answer = run_tool("nmap", scan_args, true)?
+    let scan = exon.research.read_nmap(answer.text)
+    keep_raw(job, "xml", answer.text)?
+    // Asking for a device makes the system learn its hardware address, even if a firewall hides it.
+    let near = run_tool("ip", ["-j", "neigh"], false) ?? Answer { text: "", code: 1, interrupted: false }
+    let makers = std.sys.Fs.read_text(std.path.join(std.sys.Env.var_non_empty("NMAPDIR") ?? "/usr/share/nmap", "nmap-mac-prefixes")) ?? ""
+    finish(job, scan.devices_outcome(exon.research.read_neighbours(near.text, net, exclude, makers)))?
+    result_of(answer, scan)
+}
+
+pub fn packets(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let a = Args.read(args, [], ["--seconds", "--interface", "--read"])?
+    let paths = locate()?
+    need("tcpdump")?
+    if !a.value("--read").is_empty() { return read_capture(paths, a.value("--read"))? }
+    let target = one_target(a, "packets", "10.0.0.5")?
+    let seconds = if a.value("--seconds").is_empty() { 30 } else { std.num.parse_u64(a.value("--seconds")) ?? 0 }
+    if seconds == 0 || seconds > 3_600 { fail Refusal { message: "--seconds takes a number from 1 to 3600" } }
+    let interface = if a.value("--interface").is_empty() { "any" } else { a.value("--interface") }
+    if interface.starts_with("-") { fail Refusal { message: "`$interface` is not a network interface" } }
+    // Members of the `wireshark` group may capture as themselves; everyone else is asked by sudo.
+    let allowed = may_capture()
+    if !allowed { need("sudo")? }
+    let p = permit(paths, target, "packets")?
+    if p.addresses.is_empty() { fail Refusal { message: "${target.text()} was not found" } }
+    let exclude: Vec<exon.research.Net> = []
+    for net in p.addresses { for e in exclusions(p, net, "packets")? { exclude.push(e) } }
+    let filter = exon.research.packet_filter(p.addresses, exclude)
+    let job = begin(p.open, "packets", target.text(), "tcpdump -i $interface $filter")?
+    let file = if job.folder is .Some(folder) { std.path.join(folder.results(), "${exon.research.file_stem(job.number, "packets")}.pcap") } else { std.path.join(std.path.parent(paths.current_case) ?? "/", "packets.pcap") }
+    std.sys.Fs.make_dir_all(std.path.parent(file) ?? "/")?
+    let cmd = std.sys.command(if allowed { "dumpcap" } else { "sudo" })
+    // `-k` forgets earlier passwords, so each capture is allowed on its own. EXON itself stays an
+    // ordinary user: the capture is written to a file that EXON has opened.
+    cmd.args = if allowed { ["-q", "-i", interface, "-a", "duration:$seconds", "-c", MOST_PACKETS.clone(), "-w", "-", "-f", filter] } else { ["-k", "-p", "Watching packets needs your password, for this capture only: ", "--", "timeout", "--foreground", "-s", "INT", "$seconds", "tcpdump", "-i", interface, "-nn", "-U", "-c", MOST_PACKETS.clone(), "-w", "-", filter] }
+    cmd.stdout = .File { path: file.clone() }
+    say("Watching ${target.text()} for $seconds seconds. Ctrl+C stops sooner.")?
+    let watcher = std.sys.Signals.open([.Int])?
+    let ran: Result<std.sys.Exit, std.sys.IoError> = try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: cmd.stdout.clone(), stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        .Ok(child.wait()?)
+    } catch { e => .Err(e) }
+    std.sys.Signals.close(move watcher)?
+    let _ = ran?
+    let size = std.sys.Fs.stat(file)?.len
+    let o = if size == 0 {
+        // Not even the header of a capture: it was not allowed to start.
+        exon.research.Outcome.failure("the capture did not start")
+    } else { exon.research.packets_outcome(run_tool("tcpdump", ["-nn", "-tt", "-r", file.clone()], false)?.text) }
+    if size == 0 || job.folder is .None { std.sys.Fs.remove(file)? } else { o.page.line(.Faint, "  open it in Wireshark: $file") }
+    finish(job, o)?
+    if size == 0 { 1 } else { 0 }
+}
+
+/// Whether this user can capture packets without more rights: `dumpcap` is there and willing to list
+/// what it could listen to.
+priv fn may_capture() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("dumpcap")
+    cmd.args = ["-D"]
+    cmd.timeout_ns = 5_000_000_000
+    try { !std.sys.Process.run(cmd)?.stdout.trim().is_empty() } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
+}
+
+/// Explains a capture made earlier or somewhere else. No password, no target.
+priv fn read_capture(paths: Paths, file: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    // tcpdump takes `-` for its standard input and a leading dash for an option.
+    let path = if file.starts_with("-") { "./$file" } else { file.clone() }
+    if !std.sys.Fs.exists(path)? { fail Refusal { message: "$file does not exist" } }
+    let job = begin(usable(open_case(paths)?, today()), "packets", file, "tcpdump -r $file")?
+    let answer = run_tool("tcpdump", ["-nn", "-tt", "-r", path], false)?
+    if answer.code != 0 && answer.text.is_empty() && !answer.interrupted {
+        write_down(job, exon.research.Outcome.failure("not a capture file"))?
+        fail Refusal { message: "$file is not a file of captured packets" }
+    }
+    finish(job, stopped_or(answer, exon.research.packets_outcome(answer.text)))?
+    if answer.interrupted { INTERRUPTED } else { 0 }
+}
+
+priv fn one_target(a: Args, module: str, example: str) -> exon.research.Target fails { Refusal } {
+    if a.words.len() != 1 { fail Refusal { message: "`$module` needs one target, for example: exon $module $example" } }
+    target_of(a.words[0])?
+}
+
+priv fn stopped_or(answer: Answer, move o: exon.research.Outcome) -> exon.research.Outcome {
+    if answer.interrupted { o.summary = "stopped" }
+    o
+}
+
+priv fn result_of(answer: Answer, scan: exon.research.Scan) -> u8 { if answer.interrupted { INTERRUPTED } else if scan.finished { 0 } else { 1 } }
+
+/// Keeps a tool's own output next to EXON's reading of it, as evidence.
+priv fn keep_raw(job: Job, kind: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if job.folder is .Some(folder) { std.sys.Fs.write_atomic(std.path.join(folder.results(), "${exon.research.file_stem(job.number, job.module)}.$kind"), std.bytes.of_str(text).view_of())? }
+}
+
+/// The last finished scan of the same target in this case.
+priv fn last_scan(open: Option<OpenCase>, module: str, target: str) -> Option<exon.research.Scan> needs { std.sys.Fs } fails { Refusal } {
+    let .Some(c) = open else { return .None }
+    let found: Option<exon.research.Scan> = .None
+    for r in exon.research.read_runs(read_text_file(c.folder.runs_file())?) {
+        if !r.ended || r.module != module || r.target != target { continue }
+        let scan = exon.research.read_nmap(read_text_file(std.path.join(c.folder.results(), "${exon.research.file_stem(r.number, module)}.xml"))?)
+        if scan.finished { found = .Some(scan) }
+    }
+    found
+}
