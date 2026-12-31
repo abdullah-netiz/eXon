@@ -61,7 +61,7 @@ priv fn sample_frame(w: f32, tabs: u64) -> Frame {
     }
     Frame {
         w, h: 800.0, focused: true, palette: exon.theme.Palette.default(), clock: "", date: "", vitals: Vitals.empty()
-        panes: move panes, tabs: move list, active: 0, home: "/home/me", keywords: [], servers: [], seen: [], panels: true, popped: []
+        panes: move panes, tabs: move list, active: 0, home: "/home/me", keywords: [], servers: [], seen: [], research: CaseView.none(), panels: true, popped: []
         settings: exon.settings.Settings.usual(), problem: "", hint: "", commands: .None
         boot: exon.boot.Boot.start(.Off, 0, 0).frame(0)
     }
@@ -81,7 +81,7 @@ test "side panels step aside in a narrow window" {
     let wide = sample_frame(1360.0, 1)
     let narrow = sample_frame(700.0, 1)
     assert wide.shows_panels() && !narrow.shows_panels()
-    assert narrow.slots().is_empty() && wide.slots().len() == 8
+    assert narrow.slots().is_empty() && wide.slots().len() == 9
     assert narrow.workspace().w > 660.0
     assert wide.workspace().w > 800.0
 }
@@ -108,7 +108,8 @@ test "popping out every panel of a dock gives the terminal its space" {
     let f = sample_frame(1360.0, 1)
     let before = f.workspace().w
     f.popped.push(.Network)
-    assert f.workspace().w == before && f.slots().len() == 7
+    assert f.workspace().w == before && f.slots().len() == 8
+    f.popped.push(.Research)
     f.popped.push(.Servers)
     f.popped.push(.Keywords)
     assert f.workspace().w == before + RIGHT + GAP
@@ -383,4 +384,34 @@ test "effects are tried in the palette before they are kept" {
     assert f.effects().scanlines == 0.05 && f.effects().glow == 0.5
     f.commands = .None
     assert f.effects().scanlines == 0.0
+}
+
+priv const RUNS: str = "{\"run\":1,\"at\":\"2027-01-20T10:00:00Z\",\"event\":\"start\",\"module\":\"dns\",\"target\":\"lab.example\",\"command\":\"\",\"result\":\"\",\"notes\":[]}\n{\"run\":1,\"at\":\"\",\"event\":\"end\",\"module\":\"\",\"target\":\"\",\"command\":\"\",\"result\":\"3 records\",\"notes\":[]}\n{\"run\":2,\"at\":\"\",\"event\":\"refused\",\"module\":\"http\",\"target\":\"x.example\",\"command\":\"\",\"result\":\"no\",\"notes\":[]}\n{\"run\":3,\"at\":\"\",\"event\":\"start\",\"module\":\"ports\",\"target\":\"10.0.0.5\",\"command\":\"\",\"result\":\"\",\"notes\":[]}\n"
+
+test "the research panel sums up the open case" {
+    let day = std.time.parse_date("2027-01-20")?
+    let c = case_view("lab", CaseTexts { case: "allow = [\"lab.example\"]\nuntil = \"2027-01-30\"\n", findings: "[1]\ntitle = \"x\"\nseverity = \"high\"\n[2]\ntitle = \"y\"\nseverity = \"low\"\nstatus = \"fixed\"\n", runs: RUNS }, day)
+    assert c.time_left == "10 days left" && c.open && c.findings == "1 high" && c.serious
+    assert c.runs == [RunLine { text: "ports 10.0.0.5", tone: .Live }, RunLine { text: "http x.example", tone: .Bad }, RunLine { text: "dns lab.example", tone: .Good }]
+    let broken = case_view("lab", CaseTexts { case: "allow =", findings: "", runs: "" }, day)
+    assert !broken.open && broken.time_left.starts_with("can't be read")
+}
+
+test "the palette offers research and what fits the open case" {
+    let f = sample_frame(1360.0, 1)
+    let c = palette(f, "open ports")
+    assert c.chosen() is .Some(.Say(p)) && p.text == "exon ports " && c.note(.Say { phrase: p }, f) == "exon ports"
+    assert palette(f, "write the report").chosen() is .None
+    f.research = CaseView { name: "lab", cases: ["lab", "old", "-x; id"], ..CaseView.none() }
+    assert palette(f, "write the report").chosen() is .Some(.Say(p)) && p.text == "exon report\r"
+    assert [p.text.clone() for p in research_phrases(f.research) if p.text.contains("case use")] == ["exon case use old\r"]
+}
+
+test "a click on the research panel is found, its button first" {
+    let f = sample_frame(1360.0, 1)
+    for s in f.slots() {
+        if !(s.panel is .Research) { continue }
+        assert f.spot_at(s.rect.x + 5.0, s.rect.y + 5.0) is .Research
+        assert f.spot_at(s.rect.x + s.rect.w - 5.0, s.rect.y + 8.0) is .PopOut(_)
+    }
 }

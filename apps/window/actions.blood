@@ -361,10 +361,13 @@ priv fn choose(mut app: App, shells: view Shells, draft: exon.settings.Settings,
         }
         .Keyword(usage) => {
             close_commands(mut app, shells, now)
-            let .Some(id) = app.frame.current() else { return }
             let name = usage.split(" ")[0].clone()
             // One that needs nothing more is run; otherwise the person types the rest.
-            send(shells, id, std.bytes.Bytes.from_vec(std.bytes.of_str(if name == usage { "$name\r" } else { "$name " })))
+            type_for(mut app, shells, if name == usage { "$name\r" } else { "$name " }, now)
+        }
+        .Say(phrase) => {
+            close_commands(mut app, shells, now)
+            type_for(mut app, shells, phrase.text, now)
         }
     }
 }

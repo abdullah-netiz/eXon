@@ -64,6 +64,7 @@ pub struct Frame {
     pub servers: Vec<exon.servers.Server>
     /// The last answer from each server that was looked at.
     pub seen: Vec<Seen>
+    pub research: CaseView
     pub panels: bool
     /// Panels in windows of their own.
     pub popped: Vec<exon.settings.Panel>

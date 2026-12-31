@@ -45,7 +45,7 @@ zoom = ""
     assert got.colors.tuning.saturation == 0.5 && got.font_size == 15.0 && !got.cursor_blink && got.scrollback == 500 && !got.show_panels
     assert got.effects == Effects { scanlines: 0.0, glow: 0.25 }
     // Moving a panel to one side takes it off the other.
-    assert got.docks == Docks { left: [.Network], right: [.Servers, .Keywords] }
+    assert got.docks == Docks { left: [.Network], right: [.Research, .Servers, .Keywords] }
     assert got.keys.chord_of(.Zoom) is .None && got.keys.find(exon.commands.Chord.parse("ctrl+shift+e")?) == .Some(.SplitRight)
 }
 
@@ -96,7 +96,7 @@ test "every change can be read back" {
 
 test "panels move between docks without doubling" {
     let d = Docks.usual().with(.Network, true)
-    assert d.left.len() == 6 && d.right == [.Servers, .Keywords]
+    assert d.left.len() == 6 && d.right == [.Research, .Servers, .Keywords]
     assert d.with(.Network, true) == d
     assert !d.without(.Network).shows(.Network) && d.shows(.Network)
 }

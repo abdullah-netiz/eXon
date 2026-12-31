@@ -23,6 +23,7 @@ pub fn panel_window_size(p: exon.settings.Panel) -> (f32, f32) {
         .Disk => (320.0, 90.0)
         .Processes => (340.0, 380.0)
         .Network => (400.0, 270.0)
+        .Research => (360.0, 180.0)
         .Servers => (360.0, 260.0)
         .Keywords => (400.0, 380.0)
     }
@@ -67,6 +68,7 @@ priv fn Frame.dock(f: Frame, panels: Vec<exon.settings.Panel>, x: f32, w: f32, m
 /// What a list needs to show everything.
 priv fn list_height(f: Frame, p: exon.settings.Panel) -> f32 {
     let lines = match p {
+        .Research => f.research.runs.len() + 1
         .Servers => f.servers.len()
         .Keywords => f.keywords.len()
         _ => PROCESS_LINES
@@ -82,7 +84,7 @@ priv fn fixed_height(f: Frame, p: exon.settings.Panel) -> Option<f32> {
         .Memory => .Some(if f.vitals.memory is .Some(_) { 62.0 } else { HEAD })
         .Disk => .Some(52.0)
         .Network => .Some(170.0)
-        .Processes | .Servers | .Keywords => .None
+        .Processes | .Research | .Servers | .Keywords => .None
     }
 }
 
@@ -107,6 +109,7 @@ pub fn draw_panel(f: Frame, panel: exon.settings.Panel, r: ui.Rect, out: bool, m
         .Disk => pair(mut v, p, body.x, body.y, body.w, "READ", "WRITE", f.vitals.disk)
         .Processes => processes(f, body, mut v)
         .Network => network(f, body, mut v)
+        .Research => research_panel(f, body, mut v)
         .Servers => servers_panel(f, body, mut v)
         .Keywords => keywords(f, body, mut v)
     }
@@ -122,10 +125,14 @@ priv fn panel_note(f: Frame, panel: exon.settings.Panel) -> str {
         .Disk => ""
         .Processes => "${f.vitals.process_count}"
         .Network => if f.vitals.interface is .Some(name) { "online  $name" } else { "offline" }
+        .Research => short_name(f.research.name)
         .Servers => "${f.servers.len()}"
         .Keywords => "${f.keywords.len()}"
     }
 }
+
+/// A long case name must not run into the heading.
+priv fn short_name(name: str) -> str { if name.len() > 18 { "${name[0..16]}.." } else { name.clone() } }
 
 priv fn used_kb(m: exon.telemetry.Memory) -> u64 { m.total_kb - std.num.min(m.available_kb, m.total_kb) }
 

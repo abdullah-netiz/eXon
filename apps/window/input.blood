@@ -111,7 +111,7 @@ priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) 
     if app.grabbed is .Some(_) { return false }
     let spot = window_spot(app, w, x, y)
     let _ = app.windows[w].sh.set_cursor(match spot {
-        .Tab(_) | .PopOut(_) | .PutBack | .Server(_) => .Pointer
+        .Tab(_) | .PopOut(_) | .PutBack | .Server(_) | .Research => .Pointer
         .Divider(d) => if d.axis is .Across { .ResizeEW } else { .ResizeNS }
         .Terminal(_) | .Nothing => .Default
     })
@@ -121,6 +121,14 @@ priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) 
         .PopOut(panel) => pop_panel(mut app, shells, panel, now)
         .PutBack => put_back(mut app, shells, w, now)
         .Server(index) => connect(mut app, shells, app.frame.servers[index].name.clone(), now)
+        .Research => {
+            open_commands(mut app)
+            if app.frame.commands is .Some(open) {
+                let c = open.clone()
+                c.picker.write(if app.frame.research.name.is_empty() { "case" } else { "research" })
+                app.frame.commands = .Some(c)
+            }
+        }
         .Divider(d) => app.dragging = .Some(d)
         .Terminal(id) => {
             if w == 0 && app.frame.current() != .Some(id) { focus_pane(mut app, shells, id, now) }
@@ -138,6 +146,8 @@ pub enum Spot {
     PutBack
     /// By its place in the list.
     Server { index: u64 }
+    /// The research panel, which leads to the palette.
+    Research
     Divider { divider: exon.layout.Divider }
     Terminal { id: u64 }
     Nothing
@@ -150,7 +160,7 @@ priv fn window_spot(app: App, w: u64, x: f32, y: f32) -> Spot {
         .Panel(panel) => {
             let r = popped_panel_rect(look)
             if holds(pop_button(r), x, y) { return .PutBack }
-            if panel is .Servers && app.frame.server_line(r, x, y) is .Some(index) { .Server { index } } else { .Nothing }
+            if panel is .Servers && app.frame.server_line(r, x, y) is .Some(index) { .Server { index } } else if panel is .Research && w == 0 { .Research } else { .Nothing }
         }
         .Pane(id) => if holds(pop_button(ui.Rect.new(8.0, 2.0, look.w - 16.0, 20.0)), x, y) {
             .PutBack
@@ -164,6 +174,7 @@ pub fn Frame.spot_at(f: Frame, x: f32, y: f32) -> Spot {
     for slot in f.slots() {
         if holds(pop_button(slot.rect), x, y) { return .PopOut { panel: slot.panel } }
         if slot.panel is .Servers && f.server_line(slot.rect, x, y) is .Some(index) { return .Server { index } }
+        if slot.panel is .Research && holds(slot.rect, x, y) { return .Research }
     }
     let placed = f.placement()
     for d in placed.dividers { if d.rect.holds(x, y) { return .Divider { divider: d } } }

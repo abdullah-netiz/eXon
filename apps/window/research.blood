@@ -1,0 +1,156 @@
+/// The open research case in the window: a panel that shows it at a glance, and the palette's way to
+/// the modules. The work itself is done by `exon` in a terminal, where it can be read and repeated.
+namespace exon.window
+
+priv const SHOWN_RUNS: u64 = 5
+
+@derive(Eq, Show)
+pub struct RunLine {
+    pub text: str
+    pub tone: Tone
+}
+
+/// What the panel shows. An empty name means that no case is open.
+@derive(Eq, Show)
+pub struct CaseView {
+    pub name: str
+    pub time_left: str
+    /// Whether today is within its days.
+    pub open: bool
+    /// Open findings by severity, such as `1 high, 2 low`.
+    pub findings: str
+    pub serious: bool
+    /// The newest first.
+    pub runs: Vec<RunLine>
+    /// Every case there is, for the palette.
+    pub cases: Vec<str>
+}
+
+pub fn CaseView.none() -> CaseView { CaseView { name: "", time_left: "", open: false, findings: "", serious: false, runs: [], cases: [] } }
+
+/// Reads the case again when one of its files changed, and else gives the last view back. It is
+/// called every second, so an unchanged case costs a few file lookups.
+pub struct CaseReader {
+    priv seen: str
+    priv view_: CaseView
+}
+
+pub fn CaseReader.new() -> CaseReader { CaseReader { seen: "", view_: CaseView.none() } }
+
+pub fn CaseReader.read(mut r: CaseReader, files: Files, today: std.time.Date) -> CaseView needs { std.sys.Fs } {
+    let name = (read_text(files.current_case) ?? "").trim()
+    if exon.research.case_name_problem(name) is .Some(_) { name = "" }
+    let folder = exon.research.Folder.of(files.cases, name)
+    let now = "$today $name"
+    for path in [files.cases.clone(), folder.case_file(), folder.findings_file(), folder.runs_file()] {
+        let mark = try {
+            let s = std.sys.Fs.stat(path)?
+            " ${s.modified.ns}:${s.len}"
+        } catch { std.sys.IoError { .. } => " -" }
+        now.push(mark)
+    }
+    if now == r.seen { return r.view_.clone() }
+    r.seen = now
+    let view_ = CaseView.none()
+    if !name.is_empty() { view_ = case_view(name, CaseTexts { case: read_text(folder.case_file()) ?? "", findings: read_text(folder.findings_file()) ?? "", runs: read_text(folder.runs_file()) ?? "" }, today) }
+    let entries = std.sys.Fs.list(files.cases) ?? []
+    view_.cases = [e.name.clone() for e in entries if e.kind is .Dir]
+    r.view_ = view_.clone()
+    view_
+}
+
+/// What the files of a case hold.
+pub struct CaseTexts {
+    pub case: str
+    pub findings: str
+    pub runs: str
+}
+
+pub fn case_view(name: str, texts: CaseTexts, today: std.time.Date) -> CaseView {
+    let out = CaseView.none()
+    out.name = name.clone()
+    let read: Option<exon.research.Case> = try { .Some(exon.research.Case.read(name, texts.case)?) } catch { exon.research.Refused { .. } => .None }
+    if read is .Some(c) {
+        out.time_left = c.time_left(today)
+        out.open = c.is_open(today)
+    } else {
+        // The modules refuse to work with it too, and say what is wrong.
+        out.time_left = "can't be read: exon case"
+    }
+    let findings = exon.research.read_findings(texts.findings).list
+    out.findings = exon.research.tally(findings)
+    out.serious = findings.any { f => f.status is .Open && f.severity.rank() >= exon.research.Severity.High.rank() }
+    let runs = exon.research.read_runs(texts.runs)
+    for i in 0..std.num.min(runs.len(), SHOWN_RUNS) {
+        let run = runs[runs.len() - 1 - i].clone()
+        // A run that never ended was cut short, unless it is the newest: then it is still going.
+        let tone: Tone = if run.refused || run.failed { .Bad } else if run.ended { .Good } else if i == 0 { .Live } else { .Quiet }
+        out.runs.push(RunLine { text: "${run.module} ${run.target}", tone })
+    }
+    out
+}
+
+priv fn research_panel(f: Frame, r: ui.Rect, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let c = f.research
+    let y = r.y + 1.0
+    if c.name.is_empty() {
+        label(mut v, r.x, y, r.w, fit("no case open: exon case new", r.w, SMALL), SMALL, p.text_faint, .Left)
+        return
+    }
+    let room = r.w - c.findings.len().to_f32() * SMALL * 0.6 - 8.0
+    label(mut v, r.x, y, room, fit(c.time_left, room, SMALL), SMALL, if c.open { p.text_dim } else { p.danger }, .Left)
+    label(mut v, r.x, y, r.w, c.findings, SMALL, if c.serious { p.danger } else { p.warn }, .Right)
+    for run in c.runs {
+        y += ROW
+        if y + ROW > r.y + r.h { return }
+        let color = tone_color(p, run.tone)
+        let dot = ui.Rect.new(r.x, y + 4.0, 7.0, 7.0)
+        if run.tone is .Quiet { outline(mut v, dot, color) } else { fill(mut v, dot.x, dot.y, dot.w, dot.h, color, 1.0) }
+        label(mut v, r.x + 14.0, y, r.w - 14.0, fit(run.text, r.w - 14.0, SMALL), SMALL, if run.tone is .Bad { p.danger } else { p.text_dim }, .Left)
+    }
+}
+
+/// Something the palette types into a terminal. One that ends in Enter runs at once; the others wait
+/// for a target.
+@derive(Eq, Show)
+pub struct Phrase {
+    pub title: str
+    pub text: str
+}
+
+pub fn Phrase.command(p: Phrase) -> str { p.text.trim() }
+
+/// The research commands that make sense right now.
+pub fn research_phrases(c: CaseView) -> Vec<Phrase> {
+    let out: Vec<Phrase> = [
+        Phrase { title: "Research: DNS records of a domain", text: "exon dns " }
+        Phrase { title: "Research: look at a website's headers and certificate", text: "exon http " }
+        Phrase { title: "Research: open ports of a machine", text: "exon ports " }
+        Phrase { title: "Research: devices in a network", text: "exon discover " }
+        Phrase { title: "Research: watch a machine's packets", text: "exon packets " }
+        Phrase { title: "Research: fingerprint a file", text: "exon hash " }
+        Phrase { title: "Research: read the system log", text: "exon logs\r" }
+        Phrase { title: "Case: start a new one", text: "exon case new\r" }
+    ]
+    if !c.name.is_empty() {
+        out.push(Phrase { title: "Case ${c.name}: what it allows", text: "exon case\r" })
+        out.push(Phrase { title: "Case ${c.name}: everything that was run", text: "exon case runs\r" })
+        out.push(Phrase { title: "Case ${c.name}: findings", text: "exon finding\r" })
+        out.push(Phrase { title: "Case ${c.name}: write the report", text: "exon report\r" })
+        out.push(Phrase { title: "Case ${c.name}: close it and keep its results", text: "exon case close\r" })
+    }
+    for name in c.cases { if name != c.name && exon.research.case_name_problem(name) is .None { out.push(Phrase { title: "Case $name: open", text: "exon case use $name\r" }) } }
+    out
+}
+
+/// Types into the current terminal if it is a shell, or into a new one: a server or an editor would
+/// take the words for its own.
+priv fn type_for(mut app: App, shells: view Shells, text: str, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let ready = app.frame.current() is .Some(id) && app.frame.pane_index(id) is .Some(i) && app.frame.panes[i].launch is .Shell && app.frame.panes[i].running
+    if !ready && !new_tab(mut app, shells, "", now) { return }
+    let .Some(id) = app.frame.current() else { return }
+    send(shells, id, std.bytes.Bytes.from_vec(std.bytes.of_str(text)))
+}

@@ -167,6 +167,7 @@ priv fn close_windows(mut app: App) needs { ui.WindowHost } {
 priv fn files_of(app: App) -> Files {
     Files {
         keywords: app.home.keywords_file.clone(), servers: app.home.servers_file.clone(), ssh_config: app.home.ssh_config.clone()
+        cases: app.home.cases.clone(), current_case: std.path.join(app.home.state, "case")
         settings: app.home.settings_file.clone(), settings_text: app.settings_text.clone()
     }
 }
@@ -187,7 +188,7 @@ priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.Windo
         color_icons: main.sh.has_cap(ui.CAP_ICONS)
         frame: Frame {
             w: o.width, h: o.height, focused: true, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0
-            home: home.dir.clone(), keywords: [], servers: [], seen: [], panels: settings.show_panels, popped: [], boot: boot.frame(now)
+            home: home.dir.clone(), keywords: [], servers: [], seen: [], research: CaseView.none(), panels: settings.show_panels, popped: [], boot: boot.frame(now)
             problem: problem_line(problems), hint: palette_hint(settings.keys), commands: .None, settings
         }
         windows: [main], home, boot, offscreen
@@ -218,6 +219,15 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
             if !typed && age > o.shot_ms * MS / 3 {
                 typed = true
                 if app.frame.current() is .Some(id) { send(shells, id, std.bytes.Bytes.from_vec(std.bytes.of_str("${o.typed}\r"))) }
+            }
+            // Late, so that what it searches has been read.
+            if o.palette is .Some(query) && app.frame.commands is .None && age > o.shot_ms * MS / 2 {
+                open_commands(mut app)
+                if app.frame.commands is .Some(open) {
+                    let c = open.clone()
+                    c.picker.write(query)
+                    app.frame.commands = .Some(c)
+                }
             }
             if age >= o.shot_ms * MS { return if picture(mut app, o.screenshot ?? "") { 0 } else { 1 } }
             std.sys.Clock.sleep(std.time.millis(10))
@@ -276,10 +286,11 @@ priv fn take_snapshot(mut app: App, feed: view std.sync.Shared<std.sync.Mutex<Fe
         (f.latest.try_remove(0), f.settings.try_remove(0))
     })
     if move got is .Some(s) {
-        let Snapshot { vitals, keywords, servers } = move s
+        let Snapshot { vitals, keywords, servers, research } = move s
         take_servers(mut app, servers)
         app.frame.vitals = move vitals
         app.frame.keywords = move keywords
+        app.frame.research = move research
         mark_panels(mut app, exon.settings.panels())
     }
     text

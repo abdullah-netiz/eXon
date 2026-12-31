@@ -25,6 +25,8 @@ pub enum Choice {
     Show { panel: exon.settings.Panel }
     Move { panel: exon.settings.Panel, left: bool }
     Keyword { usage: str }
+    /// Words to type into a terminal.
+    Say { phrase: Phrase }
 }
 
 /// Something the palette needs typed before it can go on.
@@ -65,6 +67,7 @@ priv fn choices_for(f: Frame, s: exon.settings.Settings) -> Vec<Choice> {
     // The palette is already open.
     for action in exon.commands.actions() { if action != .Commands { out.push(.Run { action }) } }
     for server in f.servers { out.push(.Connect { name: server.name.clone() }) }
+    for phrase in research_phrases(f.research) { out.push(.Say { phrase: phrase.clone() }) }
     for name in exon.theme.builtin_names() { out.push(.Theme { name: name.clone() }) }
     for dial in [Dial.Scanlines, Dial.Glow, Dial.Strength, Dial.Brightness, Dial.Blend, Dial.TextSize] { out.push(.Turn { dial }) }
     for usage in f.keywords { out.push(.Keyword { usage: usage.clone() }) }
@@ -111,6 +114,7 @@ pub fn choice_title(c: Choice) -> str {
         .Show(panel) => "Panel ${panel.title()}: show"
         .Move { panel, left } => "Panel ${panel.title()}: move to the ${if left { "left" } else { "right" }}"
         .Keyword(usage) => "Keyword: $usage"
+        .Say(phrase) => phrase.title.clone()
     }
 }
 
@@ -121,6 +125,7 @@ pub fn Commands.note(c: Commands, choice: Choice, f: Frame) -> str {
         .Run(action) => if c.draft.keys.chord_of(action) is .Some(k) { k.label() } else { "" }
         .Theme(name) => if name == f.settings.colors.theme { "current" } else { "" }
         .Turn(dial) => dial_text(dial, c.draft)
+        .Say(phrase) => phrase.command()
         _ => ""
     }
 }
@@ -271,7 +276,7 @@ priv fn Commands.prompt(c: Commands) -> (str, str) {
     match c.asking {
         .Some(.ServerAddress) => (c.entry.clone(), "me@10.0.0.5  or  web01.example.com:2222")
         .Some(.ServerName(_)) => (c.entry.clone(), "web01")
-        .None => (c.picker.query.clone(), "Search actions, servers, themes, panels and keywords")
+        .None => (c.picker.query.clone(), "Search actions, servers, research, themes, panels and keywords")
     }
 }
 
@@ -291,6 +296,7 @@ priv fn Commands.help(c: Commands) -> str {
         .Connect(_) => "Enter: connect in a new tab   Esc: close"
         .Theme(_) => "Enter: keep this theme   Esc: go back"
         .Turn(_) => "Left / Right: adjust   Enter: keep   Esc: go back"
+        .Say(phrase) => if phrase.text.ends_with("\r") { "Enter: run it in the terminal   Esc: close" } else { "Enter: type it into the terminal, then add a target   Esc: close" }
         .Keyword(_) => "Enter: type it into the terminal   Esc: close"
         _ => "Enter: do it   Esc: close"
     }
