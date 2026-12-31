@@ -56,8 +56,14 @@ pub struct Frame {
     pub vitals: Vitals
     /// Every open pane: those in tabs and those in windows of their own.
     pub panes: Vec<Pane>
+    /// The tabs of the workspace on screen.
     pub tabs: Vec<Tab>
     pub active: u64
+    /// The name of the workspace on screen.
+    pub workspace: str
+    pub shelves: Vec<Shelf>
+    /// Those in the person's file.
+    pub workspaces: Vec<exon.workspaces.Workspace>
     /// The home folder, which the status bar writes as `~`.
     pub home: str
     pub keywords: Vec<str>
@@ -202,6 +208,7 @@ priv fn top_bar(f: Frame, mut v: ui.View<Msg>) {
     let p = f.palette
     lit_label(f, mut v, 12.0, 8.0, 60.0, "EXON", 13.0, p.accent, .Left)
     label(mut v, 62.0, 10.0, 200.0, "// ${f.date}", SMALL, p.text_faint, .Left)
+    draw_chips(f, mut v)
     label(mut v, 260.0, 10.0, f.w - 272.0, f.hint, TINY, p.text_dim, .Right)
     fill(mut v, 0.0, BAR - 2.0, f.w, 1.0, p.border, 1.0)
     halo(f, mut v, ui.Rect.new(12.0, BAR - 3.0, 38.0, 3.0), p.accent, 7)

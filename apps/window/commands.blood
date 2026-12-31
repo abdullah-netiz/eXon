@@ -17,6 +17,10 @@ pub enum Choice {
     Run { action: exon.commands.Action }
     /// To a saved server.
     Connect { name: str }
+    /// Go to a workspace, end the one on screen, or start its tabs again.
+    OpenWorkspace { name: str }
+    CloseWorkspace
+    StartTabs
     Theme { name: str }
     Turn { dial: Dial }
     PopOut { panel: exon.settings.Panel }
@@ -34,6 +38,7 @@ pub enum Choice {
 pub enum Question {
     ServerAddress
     ServerName { address: exon.servers.Address }
+    WorkspaceName { folder: str }
 }
 
 pub struct Commands {
@@ -66,6 +71,11 @@ priv fn choices_for(f: Frame, s: exon.settings.Settings) -> Vec<Choice> {
     let out: Vec<Choice> = []
     // The palette is already open.
     for action in exon.commands.actions() { if action != .Commands { out.push(.Run { action }) } }
+    let names = [w.name.clone() for w in f.workspaces]
+    for name in f.open_workspaces() { if !names.contains(name) { names.push(name.clone()) } }
+    for name in names { if name != f.workspace { out.push(.OpenWorkspace { name: name.clone() }) } }
+    if f.workspace != exon.workspaces.MAIN { out.push(.CloseWorkspace) }
+    if f.workspace_of(f.workspace) is .Some(w) && !w.tabs.is_empty() { out.push(.StartTabs) }
     for server in f.servers { out.push(.Connect { name: server.name.clone() }) }
     for phrase in research_phrases(f.research) { out.push(.Say { phrase: phrase.clone() }) }
     for name in exon.theme.builtin_names() { out.push(.Theme { name: name.clone() }) }
@@ -92,12 +102,18 @@ pub fn choice_line(f: Frame, c: Choice) -> str {
     if c is .Connect(name) && f.server(name) is .Some(s) && !s.from_ssh_config {
         return if s.about.is_empty() { "Server: $name  ${s.address.text()}" } else { "Server: $name  ${s.address.text()}  ${s.about}" }
     }
+    if c is .OpenWorkspace(name) && f.workspace_of(name) is .Some(w) { return if w.about.is_empty() { "Workspace: $name  ${w.folder}" } else { "Workspace: $name  ${w.folder}  ${w.about}" } }
+    if c is .CloseWorkspace { return "Workspace ${f.workspace}: close it and end its ${exon.page.count(f.tabs.len(), "tab")}" }
+    if c is .StartTabs { return "Workspace ${f.workspace}: start its tabs again" }
     choice_title(c)
 }
 
 pub fn choice_title(c: Choice) -> str {
     match c {
         .Connect(name) => "Server: $name"
+        .OpenWorkspace(name) => "Workspace: $name"
+        .CloseWorkspace => "Close this workspace"
+        .StartTabs => "Start this workspace's tabs again"
         .Run(action) => action.title()
         .Theme(name) => "Theme: $name"
         .Turn(dial) => match dial {
@@ -123,6 +139,7 @@ pub fn choice_title(c: Choice) -> str {
 pub fn Commands.note(c: Commands, choice: Choice, f: Frame) -> str {
     match choice {
         .Connect(name) => if f.server(name) is .Some(s) { f.server_state(s).0 } else { "" }
+        .OpenWorkspace(name) => f.workspace_state(name)
         .Run(action) => if c.draft.keys.chord_of(action) is .Some(k) { k.label() } else { "" }
         .Theme(name) => if name == f.settings.colors.theme { "current" } else { "" }
         .Turn(dial) => dial_text(dial, c.draft)
@@ -303,6 +320,7 @@ priv fn Commands.prompt(c: Commands) -> (str, str) {
     match c.asking {
         .Some(.ServerAddress) => (c.entry.clone(), "me@10.0.0.5  or  web01.example.com:2222")
         .Some(.ServerName(_)) => (c.entry.clone(), "web01")
+        .Some(.WorkspaceName(_)) => (c.entry.clone(), "shop")
         .None => (c.picker.query.clone(), "Search actions, servers, research, themes, panels and keywords")
     }
 }
@@ -311,6 +329,7 @@ priv fn question_text(q: Question) -> str {
     match q {
         .ServerAddress => "Where is the server? Your user name and the port are optional."
         .ServerName(address) => "What do you want to call ${address.text()}?"
+        .WorkspaceName(folder) => "What do you want to call the workspace in $folder?"
     }
 }
 
@@ -320,6 +339,7 @@ priv fn Commands.help(c: Commands) -> str {
     let .Some(choice) = c.chosen() else { return "Esc: close" }
     match choice {
         .Run(_) => "Enter: do it   Tab: change its key   Esc: close"
+        .OpenWorkspace(_) => "Enter: open it. This one goes on in the background   Esc: close"
         .Connect(_) => "Enter: connect in a new tab   Esc: close"
         .Theme(_) => "Enter: keep this theme   Esc: go back"
         .Turn(_) => "Left / Right: adjust   Enter: keep   Esc: go back"

@@ -107,6 +107,11 @@ priv fn project_of(app: App, folder: str) -> str needs { std.sys.Fs } {
         if std.sys.Fs.exists(std.path.join(at, ".git")) ?? false { return at }
         at = std.path.parent(at) ?? ""
     }
+    // A project need not use Git: the workspace knows its folder too.
+    if app.frame.workspace_of(app.frame.workspace) is .Some(w) {
+        let own = w.path(app.home.dir)
+        if folder == own || folder.starts_with("$own/") { return own }
+    }
     ""
 }
 

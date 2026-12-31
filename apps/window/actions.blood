@@ -98,6 +98,28 @@ priv fn perform(mut app: App, shells: view Shells, w: u64, action: exon.commands
                 app.frame.commands = .Some(c)
             }
         }
+        .Workspaces => {
+            open_commands(mut app)
+            if app.frame.commands is .Some(open) {
+                let c = open.clone()
+                c.picker.write("workspace ")
+                app.frame.commands = .Some(c)
+            }
+        }
+        .NewWorkspace => {
+            let folder = folder_of(app, pane)
+            let project = project_of(app, folder)
+            if !project.is_empty() { folder = project }
+            if folder.is_empty() { folder = app.home.dir.clone() }
+            open_commands(mut app)
+            if app.frame.commands is .Some(open) {
+                let c = open.clone()
+                c.entry = exon.workspaces.suggest_name(folder)
+                c.asking = .Some(.WorkspaceName { folder: short_cwd(folder, app.home.dir) })
+                app.frame.commands = .Some(c)
+            }
+        }
+        .EditWorkspaces => edit_in_tab(mut app, shells, "workspace", now)
         .EditServers => edit_in_tab(mut app, shells, "server", now)
         .EditSettings => edit_in_tab(mut app, shells, "settings", now)
         .EditKeywords => edit_in_tab(mut app, shells, "key", now)
@@ -240,7 +262,7 @@ priv fn commands_input(mut app: App, shells: view Shells, ev: ui.engine.HostEven
 
 /// Takes the typed answer to a question.
 priv fn answer(mut app: App, shells: view Shells, move c: Commands, question: Question, ev: ui.engine.HostEvent, text: str, now: u64)
-    needs { ui.WindowHost, std.sys.Fs }
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
 {
     let mods = ui.terminal.mods_from_host_for(ev.mods, .Other)
     c.message = ""
@@ -258,6 +280,13 @@ priv fn answer(mut app: App, shells: view Shells, move c: Commands, question: Qu
                     c.entry = exon.servers.suggest_name(address)
                     c.asking = .Some(.ServerName { address })
                 } catch { exon.servers.Refused { message } => c.message = "That can't be an address: $message" }
+                .WorkspaceName(folder) => {
+                    let whole = if folder.starts_with("~") { "${app.home.dir}${folder[1..folder.len()]}" } else { folder }
+                    if save_workspace(mut app, shells, c.entry, whole, now) is .Some(trouble) { c.message = trouble } else {
+                        close_commands(mut app, shells, now)
+                        return
+                    }
+                }
                 .ServerName(address) => {
                     let taken = app.frame.server(c.entry) is .Some(s) && !s.from_ssh_config
                     if taken {
@@ -354,6 +383,21 @@ priv fn choose(mut app: App, shells: view Shells, draft: exon.settings.Settings,
                 .Strength | .Brightness | .Blend => .Tuning { tuning: draft.colors.tuning }
             }, now)
             settle(mut app, shells, now)
+        }
+        .OpenWorkspace(name) => {
+            close_commands(mut app, shells, now)
+            open_workspace(mut app, shells, name, now)
+        }
+        .CloseWorkspace => {
+            close_commands(mut app, shells, now)
+            close_workspace(mut app, shells, now)
+        }
+        .StartTabs => {
+            close_commands(mut app, shells, now)
+            if app.frame.workspace_of(app.frame.workspace) is .Some(w) {
+                start_tabs(mut app, shells, w, now)
+                sync_layout(mut app, shells, now)
+            }
         }
         .Connect(name) => {
             close_commands(mut app, shells, now)

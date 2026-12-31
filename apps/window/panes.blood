@@ -113,7 +113,10 @@ priv fn tab_of(app: App, pane: u64) -> Option<u64> {
 
 /// Takes a pane out of its tab, and the tab away if that was its last.
 priv fn leave_tab(mut app: App, pane: u64) {
-    let .Some(t) = tab_of(app, pane) else { return }
+    let .Some(t) = tab_of(app, pane) else {
+        leave_shelf(mut app, pane)
+        return
+    }
     if app.frame.tabs[t].tree.remove(pane) { return }
     let _ = app.frame.tabs.try_remove(t)
     if app.frame.active > t { app.frame.active -= 1 }
@@ -142,6 +145,11 @@ priv fn close_pane(mut app: App, shells: view Shells, id: u64, now: u64) needs {
     if w != 0 {
         if app.windows.try_remove(w) is .Some(s) { close_surface(move s) }
         set_wake_hosts(app, shells)
+    }
+    if app.frame.tabs.is_empty() && running_shelf(app) is .Some(name) {
+        app.emptied = .Some(name)
+        close_assistant(mut app, shells, id, now)
+        return
     }
     if app.frame.tabs.is_empty() {
         // Nothing left in the main window: bring a popped-out terminal home, or finish.

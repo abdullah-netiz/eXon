@@ -61,7 +61,7 @@ priv fn sample_frame(w: f32, tabs: u64) -> Frame {
     }
     Frame {
         w, h: 800.0, focused: true, palette: exon.theme.Palette.default(), clock: "", date: "", vitals: Vitals.empty()
-        panes: move panes, tabs: move list, active: 0, home: "/home/me", keywords: [], servers: [], seen: [], research: CaseView.none(), panels: true, popped: []
+        panes: move panes, tabs: move list, active: 0, workspace: "main", shelves: [], workspaces: [], home: "/home/me", keywords: [], servers: [], seen: [], research: CaseView.none(), panels: true, popped: []
         settings: exon.settings.Settings.usual(), problem: "", hint: "", commands: .None
         boot: exon.boot.Boot.start(.Off, 0, 0).frame(0)
     }
@@ -148,7 +148,7 @@ test "a session comes back as it was" {
     f.tabs[0].tree.focus(2)
     // A terminal in a window of its own.
     f.panes.push(pane(9, "/work/9"))
-    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [] }
+    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [], workspace: .None, others: .None }
     assert s == f.session() && s.tabs.len() == 2
     let tree = s.tabs[0].tree(50) ?? exon.layout.Tree.new(0)
     assert tree.panes() == [50, 51, 52] && tree.focused == 51
@@ -352,7 +352,7 @@ test "a pane says how its program ended, on one line" {
 test "a session remembers which server a pane was for" {
     let f = server_frame()
     f.panes[0].launch = .Server { name: "web" }
-    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [] }
+    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [], workspace: .None, others: .None }
     assert s.tabs[0].nodes[0].server == .Some("web")
     // Written before there were servers.
     let old = read_session("{\"version\":1,\"active\":0,\"tabs\":[{\"focused\":0,\"nodes\":[{\"kind\":\"pane\",\"share\":0,\"cwd\":\"/etc\"}]}]}")
@@ -495,4 +495,50 @@ test "the history list fits its window and finds the line under a click" {
     assert r.selected == 40 && r.lines() == 41
     r.step(true, 1)
     assert r.selected == 0
+}
+
+/// `shop` on screen, `main` running behind it, and `blog` waiting since the last restart.
+priv fn busy_frame() -> Frame {
+    let f = sample_frame(1360.0, 1)
+    f.workspaces = exon.workspaces.parse("[shop]\nfolder = \"~/shop\"\nabout = \"Web shop\"\ntabs = [[\"htop\"]]\n[blog]\nfolder = \"~/blog\"\n[idle]\n").workspaces
+    f.panes.push(pane(7, "/work/7"))
+    f.workspace = "shop"
+    let left = SavedTab { focused: 0, nodes: [SavedNode { kind: "pane", share: 0.0, cwd: "/etc", server: .None }] }
+    f.shelves = [Shelf { name: "blog", tabs: [], active: 0, saved: [left] }, Shelf { name: "main", tabs: [Tab { id: 900, tree: exon.layout.Tree.new(7) }], active: 0, saved: [] }]
+    f
+}
+
+test "open workspaces are named at the top, where a click finds them" {
+    let f = busy_frame()
+    assert f.open_workspaces() == ["main", "shop", "blog"] && f.workspace_chips().len() == 3
+    for i in 0..3u64 {
+        let r = f.workspace_chips()[i].1
+        assert f.spot_at(r.x + 3.0, r.y + 3.0) == .Workspace { index: i } && r.y + r.h < BAR
+    }
+    assert sample_frame(1360.0, 1).workspace_chips().is_empty()
+    f.w = 420.0
+    for (_, r) in f.workspace_chips() { assert r.x + r.w <= 220.0 }
+}
+
+test "the palette knows every workspace and what ends when one is closed" {
+    let f = busy_frame()
+    assert palette(f, "workspace blog").chosen() == .Some(.OpenWorkspace { name: "blog" })
+    assert f.workspace_state("main") == "1 tab, running" && f.workspace_state("blog") == "1 tab" && f.workspace_state("idle") == ""
+    let c = Commands.open(f, f.settings)
+    assert c.choices.contains(.OpenWorkspace { name: "idle" }) && !c.choices.contains(.OpenWorkspace { name: "shop" }) && c.choices.contains(.StartTabs)
+    assert choice_line(f, .CloseWorkspace) == "Workspace shop: close it and end its 1 tab"
+    // The words that the shortcut fills in lead to another workspace, never to the end of this one.
+    assert palette(f, "workspace ").chosen() is .Some(.OpenWorkspace(_))
+    assert !Commands.open(sample_frame(1360.0, 1), exon.settings.Settings.usual()).choices.contains(.CloseWorkspace)
+}
+
+test "a session keeps every workspace" {
+    let f = busy_frame()
+    let empty = Session { version: 0, active: 0, tabs: [], workspace: .None, others: .None }
+    let s = read_session(std.json.encode(f.session())) ?? empty
+    assert s.workspace == .Some("shop") && s.tabs.len() == 1 && s.others is .Some(o) && [x.name.clone() for x in o] == ["blog", "main"]
+    assert s.others is .Some(o) && o[1].tabs[0].nodes[0].cwd == "/work/7" && o[0].tabs[0].nodes[0].cwd == "/etc"
+    // Written before there were workspaces.
+    let old = read_session("{\"version\":1,\"active\":0,\"tabs\":[]}") ?? empty
+    assert old.version == 1 && old.workspace is .None && old.others is .None
 }

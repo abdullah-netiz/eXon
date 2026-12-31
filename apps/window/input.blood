@@ -115,7 +115,7 @@ priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) 
     if app.grabbed is .Some(_) { return false }
     let spot = window_spot(app, w, x, y)
     let _ = app.windows[w].sh.set_cursor(match spot {
-        .Tab(_) | .PopOut(_) | .PutBack | .Server(_) | .Research => .Pointer
+        .Tab(_) | .PopOut(_) | .PutBack | .Server(_) | .Research | .Workspace(_) => .Pointer
         .Divider(d) => if d.axis is .Across { .ResizeEW } else { .ResizeNS }
         .Terminal(_) | .Nothing => .Default
     })
@@ -125,6 +125,10 @@ priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) 
         .PopOut(panel) => pop_panel(mut app, shells, panel, now)
         .PutBack => put_back(mut app, shells, w, now)
         .Server(index) => connect(mut app, shells, app.frame.servers[index].name.clone(), now)
+        .Workspace(index) => {
+            let names = [c.0.clone() for c in app.frame.workspace_chips()]
+            if index < names.len() { open_workspace(mut app, shells, names[index], now) }
+        }
         .Research => {
             open_commands(mut app)
             if app.frame.commands is .Some(open) {
@@ -150,6 +154,8 @@ pub enum Spot {
     PutBack
     /// By its place in the list.
     Server { index: u64 }
+    /// A name in the top bar, by its place.
+    Workspace { index: u64 }
     /// The research panel, which leads to the palette.
     Research
     Divider { divider: exon.layout.Divider }
@@ -175,6 +181,10 @@ priv fn window_spot(app: App, w: u64, x: f32, y: f32) -> Spot {
 /// What is under a point of the main window.
 pub fn Frame.spot_at(f: Frame, x: f32, y: f32) -> Spot {
     if f.tab_at(x, y) is .Some(index) { return .Tab { index } }
+    if y < BAR {
+        let chips = f.workspace_chips()
+        for i in 0..chips.len() { if holds(chips[i].1, x, y) { return .Workspace { index: i } } }
+    }
     for slot in f.slots() {
         if holds(pop_button(slot.rect), x, y) { return .PopOut { panel: slot.panel } }
         if slot.panel is .Servers && f.server_line(slot.rect, x, y) is .Some(index) { return .Server { index } }

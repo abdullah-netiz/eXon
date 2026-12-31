@@ -176,6 +176,16 @@ priv fn close_assistant(mut app: App, shells: view Shells, pane: u64, now: u64) 
     }
 }
 
+/// Ends a question whose pane is gone, without an answer.
+priv fn drop_question(mut app: App, pane: u64) needs { std.sys.Fs } {
+    for i in 0..app.asking.len() {
+        if app.asking[i].pane != pane { continue }
+        forget(app.asking[i])
+        let _ = app.asking.try_remove(i)
+        return
+    }
+}
+
 /// One line without control characters, so that it can't press Enter by itself.
 pub fn picked(text: str) -> str {
     let line = if text.is_empty() { "" } else { plain_line(text.lines()[0]).trim() }

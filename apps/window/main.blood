@@ -37,6 +37,10 @@ priv struct App {
     grabbed: Option<u64> = .None
     /// Conversations with the assistant.
     asking: Vec<Asking>
+    /// The workspace to go to, because the last pane of the one on screen has ended.
+    emptied: Option<str> = .None
+    /// Commands for shells that are still starting.
+    pending: Vec<Pending>
     /// What the open search looks through; empty while it is closed.
     book: exon.history.Book
     keeper: Option<Keeper> = .None
@@ -174,7 +178,7 @@ priv fn close_windows(mut app: App) needs { ui.WindowHost } {
 priv fn files_of(app: App) -> Files {
     Files {
         keywords: app.home.keywords_file.clone(), servers: app.home.servers_file.clone(), ssh_config: app.home.ssh_config.clone()
-        cases: app.home.cases.clone(), current_case: std.path.join(app.home.state, "case")
+        workspaces: app.home.workspaces_file.clone(), cases: app.home.cases.clone(), current_case: std.path.join(app.home.state, "case")
         settings: app.home.settings_file.clone(), settings_text: app.settings_text.clone()
     }
 }
@@ -194,11 +198,11 @@ priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.Windo
         worn: settings.colors.clone(), font_pt: settings.font_size, settings_text: text.clone(), theme_for_now: o.theme.clone()
         color_icons: main.sh.has_cap(ui.CAP_ICONS)
         frame: Frame {
-            w: o.width, h: o.height, focused: true, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0
+            w: o.width, h: o.height, focused: true, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0, workspace: exon.workspaces.MAIN.clone(), shelves: [], workspaces: []
             home: home.dir.clone(), keywords: [], servers: [], seen: [], research: CaseView.none(), panels: settings.show_panels, popped: [], boot: boot.frame(now)
             problem: problem_line(problems), hint: palette_hint(settings.keys), commands: .None, settings
         }
-        windows: [main], home, boot, offscreen, asking: [], book: exon.history.Book.new([], [])
+        windows: [main], home, boot, offscreen, asking: [], pending: [], book: exon.history.Book.new([], [])
     }
 }
 
@@ -207,7 +211,8 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
 {
     let started = std.sys.Clock.now()
     prepare_history(mut app)
-    if app.keeper is .Some(k) && read_session(k.text) is .Some(s) { restore(mut app, shells, s, started) }
+    app.frame.workspaces = read_workspaces(app.home.workspaces_file)
+    if app.keeper is .Some(k) && read_session(k.text) is .Some(s) { resume(mut app, shells, s, started) }
     if app.frame.tabs.is_empty() && !new_tab(mut app, shells, "", started) { return 1 }
     let events = std.buf.filled<ui.engine.HostEvent>(EVENTS, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let ime = std.buf.filled<u8>(1024, 0)
@@ -215,6 +220,8 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
     while !app.quitting {
         let now = std.sys.Clock.now()
         apply_shell_events(mut app, shells, now)
+        if std.mem.take(mut app.emptied) is .Some(name) { open_workspace(mut app, shells, name, now) }
+        send_pending(mut app, shells, now)
         if take_snapshot(mut app, feed) is .Some(text) && text != app.settings_text { reload(mut app, shells, text, now) }
         share_checks(mut app, checks)
         update_clock(mut app)
@@ -235,6 +242,15 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
                     let c = open.clone()
                     c.picker.write(query)
                     app.frame.commands = .Some(c)
+                }
+            }
+            if o.search is .Some(query) && app.frame.recall is .None && age > o.shot_ms * MS / 2 && app.frame.current() is .Some(id) {
+                open_recall(mut app, id)
+                if app.frame.recall is .Some(open) {
+                    let r = open.clone()
+                    r.query = query.clone()
+                    app.frame.recall = .Some(r)
+                    search_again(mut app)
                 }
             }
             if age >= o.shot_ms * MS { return if picture(mut app, o.screenshot ?? "") { 0 } else { 1 } }
@@ -295,11 +311,15 @@ priv fn take_snapshot(mut app: App, feed: view std.sync.Shared<std.sync.Mutex<Fe
         (f.latest.try_remove(0), f.settings.try_remove(0))
     })
     if move got is .Some(s) {
-        let Snapshot { vitals, keywords, servers, research } = move s
+        let Snapshot { vitals, keywords, servers, research, workspaces } = move s
         take_servers(mut app, servers)
         app.frame.vitals = move vitals
         app.frame.keywords = move keywords
         app.frame.research = move research
+        if workspaces != app.frame.workspaces {
+            app.frame.workspaces = move workspaces
+            mark_main(mut app)
+        }
         mark_panels(mut app, exon.settings.panels())
     }
     text

@@ -31,23 +31,49 @@ pub struct Session {
     pub version: u64
     pub active: u64
     pub tabs: Vec<SavedTab>
+    /// The workspace that was on screen, and the others. Missing in files from before workspaces.
+    pub workspace: Option<str>
+    pub others: Option<Vec<SavedShelf>>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SavedShelf {
+    pub name: str
+    pub active: u64
+    pub tabs: Vec<SavedTab>
 }
 
 /// Popped-out terminals are saved as tabs, after the others.
 pub fn Frame.session(f: Frame) -> Session {
-    let tabs: Vec<SavedTab> = []
-    let active: u64 = 0
-    for i in 0..f.tabs.len() {
-        if i == f.active { active = tabs.len() }
-        if f.lasting(f.tabs[i].tree) is .Some(tree) { tabs.push(f.saved_tab(tree)) }
+    let (tabs, active) = f.saved_tabs(f.tabs, f.active)
+    let others: Vec<SavedShelf> = []
+    for s in f.shelves {
+        if s.tabs.is_empty() {
+            others.push(SavedShelf { name: s.name.clone(), active: s.active, tabs: s.saved.clone() })
+            continue
+        }
+        let (kept, at) = f.saved_tabs(s.tabs, s.active)
+        if !kept.is_empty() { others.push(SavedShelf { name: s.name.clone(), active: at, tabs: kept }) }
     }
     for p in f.panes {
         if p.launch is .Program(_) { continue }
         let in_tab = false
         for t in f.tabs { if t.tree.contains(p.id) { in_tab = true } }
+        for s in f.shelves { for t in s.tabs { if t.tree.contains(p.id) { in_tab = true } } }
         if !in_tab { tabs.push(f.saved_tab(exon.layout.Tree.new(p.id))) }
     }
-    Session { version: SESSION_VERSION, active: std.num.min(active, std.num.max(tabs.len(), 1) - 1), tabs }
+    Session { version: SESSION_VERSION, active: std.num.min(active, std.num.max(tabs.len(), 1) - 1), tabs, workspace: .Some(f.workspace.clone()), others: .Some(others) }
+}
+
+/// Tabs as the file keeps them, and which of them was in front.
+priv fn Frame.saved_tabs(f: Frame, tabs: Vec<Tab>, front: u64) -> (Vec<SavedTab>, u64) {
+    let out: Vec<SavedTab> = []
+    let active: u64 = 0
+    for i in 0..tabs.len() {
+        if i == front { active = out.len() }
+        if f.lasting(tabs[i].tree) is .Some(tree) { out.push(f.saved_tab(tree)) }
+    }
+    (out, active)
 }
 
 /// A tab without its editors and conversations, which are over when EXON is. Nothing if that was all.
@@ -86,6 +112,11 @@ pub fn read_session(text: str) -> Option<Session> {
     let s = try { std.json.decode<Session>(text)? } catch { std.json.Bad { .. } => return .None }
     if s.version != SESSION_VERSION { return .None }
     s.tabs.truncate(MAX_TABS)
+    if s.others is .Some(list) {
+        let kept = [o.clone() for o in list if !o.tabs.is_empty() && o.tabs.len() <= MAX_TABS]
+        kept.truncate(MAX_SHELVES)
+        s.others = .Some(kept)
+    }
     .Some(s)
 }
 
@@ -107,11 +138,22 @@ pub fn SavedTab.tree(t: SavedTab, first: u64) -> Option<exon.layout.Tree> {
     exon.layout.Tree.from_nodes(nodes, first.saturating_add(t.focused))
 }
 
-/// Opens the remembered tabs. A shell that won't start only costs its own pane.
-priv fn restore(mut app: App, shells: view Shells, s: Session, now: u64)
+/// Brings EXON back as it was: the workspace on screen at once, the others when they are opened.
+priv fn resume(mut app: App, shells: view Shells, s: Session, now: u64)
     needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
 {
-    for tab in s.tabs {
+    app.frame.workspace = if s.workspace is .Some(name) { name.clone() } else { exon.workspaces.MAIN.clone() }
+    for o in s.others ?? [] { app.frame.shelves.push(Shelf { name: o.name.clone(), tabs: [], active: o.active, saved: o.tabs.clone() }) }
+    restore(mut app, shells, s.tabs, s.active, now)
+    // Its last shell was closed, and EXON with it: that is no place to come back to.
+    if app.frame.tabs.is_empty() { open_workspace(mut app, shells, exon.workspaces.MAIN, now) }
+}
+
+/// Opens remembered tabs. A shell that won't start only costs its own pane.
+priv fn restore(mut app: App, shells: view Shells, tabs: Vec<SavedTab>, active: u64, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    for tab in tabs {
         let .Some(tree) = tab.tree(app.next_id) else { continue }
         let saved = [n.clone() for n in tab.nodes if n.kind == "pane"]
         let ids = tree.panes()
@@ -129,7 +171,7 @@ priv fn restore(mut app: App, shells: view Shells, s: Session, now: u64)
         if left > 0 { add_tab(mut app, move tree) }
     }
     if app.frame.tabs.is_empty() { return }
-    app.frame.active = std.num.min(s.active, app.frame.tabs.len() - 1)
+    app.frame.active = std.num.min(active, app.frame.tabs.len() - 1)
     sync_layout(mut app, shells, now)
 }
 

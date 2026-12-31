@@ -5,11 +5,11 @@ pub enum Action {
     Commands, NewTab, ClosePane, NextTab, PreviousTab
     SplitRight, SplitDown, FocusLeft, FocusRight, FocusUp, FocusDown, Zoom, PopOut, Panels
     Copy, Paste, Find, PreviousPrompt, NextPrompt
-    BiggerText, SmallerText, NormalText, AddServer, Ask, Explain, History, EditServers, EditSettings, EditKeywords, Quit
+    BiggerText, SmallerText, NormalText, AddServer, Ask, Explain, History, Workspaces, NewWorkspace, EditServers, EditWorkspaces, EditSettings, EditKeywords, Quit
 }
 
 /// Each action with its name in the settings file, its title, and its usual key. In palette order.
-priv const ACTIONS: [(Action, str, str, str); 30] = [
+priv const ACTIONS: [(Action, str, str, str); 33] = [
     (.NewTab, "new_tab", "New tab", "ctrl+shift+t"),
     (.SplitRight, "split_right", "Split right", "ctrl+shift+r"),
     (.SplitDown, "split_down", "Split down", "ctrl+shift+d"),
@@ -34,6 +34,9 @@ priv const ACTIONS: [(Action, str, str, str); 30] = [
     (.History, "history", "Search your command history", "ctrl+shift+h"),
     (.Ask, "ask", "Ask the assistant", "ctrl+shift+a"),
     (.Explain, "explain", "Explain the last command", "ctrl+shift+e"),
+    (.Workspaces, "workspaces", "Switch workspace", "ctrl+shift+s"),
+    (.NewWorkspace, "new_workspace", "New workspace for this folder", ""),
+    (.EditWorkspaces, "edit_workspaces", "Edit your workspaces", ""),
     (.AddServer, "add_server", "Save a new server", ""),
     (.EditServers, "edit_servers", "Edit your servers", ""),
     (.EditSettings, "edit_settings", "Edit the settings file", ""),
