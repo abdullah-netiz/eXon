@@ -1,0 +1,22 @@
+# Opens EXON at login and brings it back if it crashes. `exon autostart on` turns this on.
+[Unit]
+Description=EXON terminal
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart="@BIN@/exon-window" --resume
+# Closing the window is a clean exit, so EXON then stays closed until it is opened again.
+Restart=on-failure
+RestartSec=1
+# A program that runs out of memory in one pane must not take the other panes with it.
+OOMPolicy=continue
+# Leave tmux servers and nohup jobs alone when EXON stops, as other terminals do. Ordinary programs
+# still end, because their terminal goes away.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target
