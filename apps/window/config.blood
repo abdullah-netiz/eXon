@@ -1,0 +1,112 @@
+/// Settings in a running EXON: where they are read, how they take effect, and how the palette
+/// writes them.
+namespace exon.window
+
+/// The file's text. A missing file is an empty one; any other trouble is reported, because taking
+/// it for empty could end in overwriting what the person wrote.
+priv fn read_settings(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, path: at } => if kind is .NotFound { "" } else { fail std.sys.IoError { kind, path: at } }
+        e => fail e
+    }
+}
+
+/// Takes on a new text of the settings file.
+priv fn reload(mut app: App, shells: view Shells, text: str, now: u64) needs { ui.WindowHost } {
+    let loaded = exon.settings.read(text)
+    let before = app.frame.settings.clone()
+    app.settings_text = text.clone()
+    let next = loaded.settings.clone()
+    if app.theme_for_now is .Some(name) { next.colors = exon.theme.Colors { theme: name.clone(), tuning: next.colors.tuning } }
+    app.frame.settings = next.clone()
+    app.frame.problem = problem_line(loaded.problems)
+    app.frame.hint = palette_hint(next.keys)
+    // Only a change in the file moves the panels: they may have been toggled by hand since.
+    if next.show_panels != before.show_panels { app.frame.panels = next.show_panels }
+    for i in 0..app.frame.panes.len() { app.frame.panes[i].state.cursor_blink_enabled = next.cursor_blink }
+    if app.frame.commands is .Some(open) {
+        let c = open.clone()
+        c.refresh(app.frame, next)
+        app.frame.commands = .Some(c)
+    }
+    wear(mut app, shells, next, now)
+    sync_layout(mut app, shells, now)
+}
+
+/// Shows the colors and text size of `s`, which may only be a preview.
+priv fn wear(mut app: App, shells: view Shells, s: exon.settings.Settings, now: u64) needs { ui.WindowHost } {
+    if s.colors != app.worn {
+        app.worn = s.colors.clone()
+        app.frame.palette = s.colors.palette()
+        app.theme = terminal_theme(app.frame.palette)
+        for i in 0..app.frame.panes.len() { app.frame.panes[i].state.set_custom_theme(app.theme.clone(), .Dark) }
+        for i in 0..app.windows.len() { app.windows[i].dirty = true }
+    }
+    if s.font_size != app.font_pt {
+        app.font_pt = s.font_size
+        for w in 0..app.windows.len() { fit_text(mut app, w) }
+        sync_layout(mut app, shells, now)
+    }
+}
+
+/// Gives a window's terminals the measurements of the current font on its screen.
+priv fn fit_text(mut app: App, w: u64) needs { ui.WindowHost } {
+    let metrics = measure(app.windows[w].sh, app.offscreen, app.font_pt)
+    if w == 0 { app.metrics = metrics }
+    for i in 0..app.frame.panes.len() { if surface_of(app, app.frame.panes[i].id) == w { app.frame.panes[i].state.set_metrics(metrics, app.font_pt) } }
+}
+
+/// Makes a change in the settings file and takes it on at once. The file stays the only place
+/// where settings live, so what the palette does can be read, edited and undone there.
+priv fn change_settings(mut app: App, shells: view Shells, c: exon.settings.Change, now: u64) needs { ui.WindowHost, std.sys.Fs } {
+    let path = app.home.settings_file.clone()
+    let trouble = ""
+    let text: Option<str> = try {
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        .Some(std.sys.Fs.with_lock("$path.lock", .Exclusive) { () -> str =>
+            let next = exon.settings.change(read_settings(path)?, c)?
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(next).view_of())?
+            next
+        }?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            trouble = std.text.show(kind)
+            .None
+        }
+        toml.EditError.Parse { error } => {
+            trouble = "fix line ${error.line} first: ${error.msg}"
+            .None
+        }
+        toml.EditError.Conflict { path: at, msg } => {
+            trouble = "can't change $at: $msg"
+            .None
+        }
+        std.Malformed { .. } => {
+            trouble = "it is not UTF-8 text"
+            .None
+        }
+        toml.EditError.NotFound { .. } | NotFound { .. } => {
+            trouble = "it could not be changed"
+            .None
+        }
+    }
+    if text is .Some(t) {
+        reload(mut app, shells, t, now)
+    } else {
+        app.frame.problem = "settings.toml: $trouble"
+        mark_main(mut app)
+    }
+}
+
+/// One line for the status bar; the rest is in `exon settings check`.
+pub fn problem_line(problems: Vec<str>) -> str {
+    match problems.len() {
+        0 => ""
+        1 => "settings.toml: ${problems[0]}"
+        _ => "settings.toml: ${problems[0]}  (and ${problems.len() - 1} more)"
+    }
+}
+
+priv fn palette_hint(keys: exon.commands.Keymap) -> str {
+    if keys.chord_of(.Commands) is .Some(k) { "${k.label()}  commands" } else { "" }
+}

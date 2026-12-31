@@ -1,0 +1,31 @@
+/// `exon-window`: the terminal window. It wires packages together; anything that can be decided
+/// without a screen or a file belongs in `pkg/`.
+Package {
+    name: "exon.window"
+    version: "0.1.0"
+    entry: "exon.window.main"
+    deps: [
+        Dep { name: "exon.boot", caps: [] }
+        Dep { name: "exon.commands", caps: [] }
+        Dep { name: "exon.keywords", caps: [] }
+        Dep { name: "exon.layout", caps: [] }
+        Dep { name: "exon.settings", caps: [] }
+        Dep { name: "exon.telemetry", caps: [] }
+        Dep { name: "exon.theme", caps: [] }
+        Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "vt", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+    ]
+    // The shell worker wakes the window from its own thread through the first; `frames_env.blood`
+    // says what the second is for.
+    ffi: Ffi { symbols: ["blood_ui_post_event", "setenv"] }
+    batches: [
+        Batch { name: "shells", include: ["apps/window/shells.blood"] }
+        Batch { name: "exon.window", include: ["apps/window/*.blood"], exclude: ["apps/window/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["apps/window/*_tests.blood"] }
+    ]
+}

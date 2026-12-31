@@ -1,0 +1,228 @@
+/// EXON's windows: the main one, and one for each popped-out panel or terminal. They share one
+/// `Frame`, so a reading or a line of output shows up everywhere at once.
+namespace exon.window
+
+priv const FRAME_NS: u64 = 16_000_000
+/// How often to try drawing a window the desktop isn't showing. It also says when it shows it again.
+priv const HIDDEN_RETRY_NS: u64 = 5_000_000_000
+priv const MAIN: u64 = 0
+
+priv struct Surface {
+    /// `MAIN`, or a number never used before.
+    id: u64
+    sh: ui.Window
+    scene: ui.Scene<Msg>
+    look: Look
+    x: f32 = 0.0
+    y: f32 = 0.0
+    tracker: ui.terminal.InputTracker
+    dirty: bool = true
+    presented_ns: u64 = 0
+    /// Modifier keys held down, as the desktop last reported them.
+    mods: u32 = 0
+    /// Set while the desktop shows this window to nobody: covered, minimised or on another workspace.
+    hidden_since: Option<u64> = .None
+    /// The tab a popped-out terminal goes back to.
+    home_tab: u64 = 0
+}
+
+/// Every window opens under the same title, because the desktop takes the application's name from
+/// it; the real title follows.
+priv fn open_surface(id: u64, look: Look, title: str, mode: ui.SurfaceMode) -> Surface needs { ui.WindowHost } {
+    let sh = ui.Window.open(look.w, look.h, "EXON", .Dark, mode)
+    if title != "EXON" { let _ = sh.set_title(title) }
+    let scene = ui.Scene.open<Msg>(1024, look.w, look.h)
+    scene.prefer(.Instant)
+    Surface { id, sh, scene, look, tracker: ui.terminal.InputTracker.new() }
+}
+
+priv fn close_surface(move s: Surface) needs { ui.WindowHost } {
+    let Surface { sh, scene, .. } = move s
+    scene.close()
+    sh.close()
+}
+
+priv fn find_surface(app: App, id: u64) -> Option<u64> {
+    for i in 0..app.windows.len() { if app.windows[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The window that shows a pane.
+priv fn surface_of(app: App, pane: u64) -> u64 {
+    for i in 0..app.windows.len() { if app.windows[i].look.shows is .Pane(id) && id == pane { return i } }
+    0
+}
+
+/// The panes a window shows now, with their places.
+priv fn panes_in(app: App, w: u64) -> Vec<(u64, ui.Rect)> {
+    let look = app.windows[w].look
+    match look.shows {
+        .Main => [(p.id, inside(p.rect)) for p in app.frame.placement().panes]
+        .Pane(id) => [(id, popped_rect(look))]
+        .Panel(_) => []
+    }
+}
+
+// Popping out and putting back
+
+priv fn pop_panel(mut app: App, shells: view Shells, panel: exon.settings.Panel, now: u64) needs { ui.WindowHost, std.Log } {
+    if app.frame.popped.contains(panel) { return }
+    let (w, h) = panel_window_size(panel)
+    if !add_window(mut app, shells, .Panel { panel }, w, h, "${panel.title()} - EXON", 0) { return }
+    app.frame.popped.push(panel)
+    sync_layout(mut app, shells, now)
+}
+
+priv fn pop_pane(mut app: App, shells: view Shells, id: u64, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let .Some(i) = app.frame.pane_index(id) else { return }
+    let .Some(t) = tab_of(app, id) else { return }
+    let tab = app.frame.tabs[t].id
+    let w: f32 = 760.0
+    let h: f32 = 460.0
+    for (pane, r) in panes_in(app, 0) {
+        if pane == id {
+            w = r.w + 2.0
+            h = r.h + POPPED_BAR + 1.0
+        }
+    }
+    if !add_window(mut app, shells, .Pane { id }, w, h, "${app.frame.panes[i].title} - EXON", tab) { return }
+    // Pictures in the terminal belong to one window's graphics memory; the new one loads them again.
+    app.frame.panes[i].state.release_gpu_media(mut app.windows[0].sh)
+    leave_tab(mut app, id)
+    // The main window is never without a terminal.
+    if app.frame.tabs.is_empty() { let _ = new_tab(mut app, shells, app.frame.panes[i].cwd.clone(), now) }
+    sync_layout(mut app, shells, now)
+}
+
+priv fn add_window(mut app: App, shells: view Shells, shows: Shows, w: f32, h: f32, title: str, home_tab: u64) -> bool
+    needs { ui.WindowHost, std.Log }
+{
+    let mode: ui.SurfaceMode = if app.offscreen { .Headless { scale: .Retina2x } } else { .Standard { min_w_pt: 200.0, min_h_pt: 80.0 } }
+    let s = open_surface(app.next_id, Look { shows, w, h, focused: false }, title, mode)
+    if !s.sh.is_open() {
+        std.Log.log(.Warn, "exon", "could not open another window", [])
+        close_surface(move s)
+        return false
+    }
+    app.next_id += 1
+    s.home_tab = home_tab
+    app.windows.push(move s)
+    set_wake_hosts(app, shells)
+    true
+}
+
+/// Closes a popped-out window and returns what it showed to the main one.
+priv fn put_back(mut app: App, shells: view Shells, w: u64, now: u64) needs { ui.WindowHost } {
+    if w == 0 { return }
+    let .Some(s) = app.windows.try_remove(w) else { return }
+    match s.look.shows {
+        .Panel(panel) => app.frame.popped.retain { p => p != panel }
+        .Pane(id) => {
+            if app.frame.pane_index(id) is .Some(i) {
+                app.frame.panes[i].state.release_gpu_media(mut s.sh)
+                app.frame.panes[i].state.set_metrics(app.metrics, app.font_pt)
+            }
+            return_to_tab(mut app, id, s.home_tab)
+        }
+        .Main => {}
+    }
+    close_surface(move s)
+    set_wake_hosts(app, shells)
+    sync_layout(mut app, shells, now)
+}
+
+/// Shell output must wake whichever window the loop is waiting in.
+priv fn set_wake_hosts(app: App, shells: view Shells) {
+    let hosts = [s.sh.host_handle() for s in app.windows]
+    shells_set_hosts(shells.shared, hosts.view_of())
+}
+
+// Drawing
+
+/// Marks the windows that show any of these panels.
+priv fn mark_panels(mut app: App, panels: Vec<exon.settings.Panel>) {
+    let docked = app.frame.shows_panels() && panels.any { p => !app.frame.popped.contains(p) }
+    for i in 0..app.windows.len() {
+        let shown = match app.windows[i].look.shows {
+            .Main => docked
+            .Panel(p) => panels.contains(p)
+            .Pane(_) => false
+        }
+        if shown { app.windows[i].dirty = true }
+    }
+}
+
+priv fn mark_main(mut app: App) { if !app.windows.is_empty() { app.windows[0].dirty = true } }
+
+/// True when somebody can see live readings. The sampler rests otherwise.
+priv fn readings_visible(app: App) -> bool {
+    for s in app.windows {
+        if s.hidden_since is .Some(_) { continue }
+        if s.look.shows is .Panel(_) || (s.look.shows is .Main && app.frame.shows_panels()) { return true }
+    }
+    false
+}
+
+priv fn present(mut app: App, w: u64, now: u64) needs { ui.WindowHost } {
+    if app.windows[w].hidden_since is .Some(at) && now - std.num.min(at, now) < HIDDEN_RETRY_NS { return }
+    let panes: Vec<u64> = []
+    for (id, _) in panes_in(app, w) { if app.frame.pane_index(id) is .Some(i) { panes.push(i) } }
+    let changed = app.windows[w].dirty
+    for i in panes { if app.frame.panes[i].state.dirty || app.frame.panes[i].state.has_pending_snapshot() { changed = true } }
+    let pending = app.windows[w].sh.has_pending_submit()
+    if !changed && !pending { return }
+    if !pending && now - std.num.min(app.windows[w].presented_ns, now) < FRAME_NS { return }
+    let kind: ui.engine.FrameKind = .Idle
+    if changed {
+        prepare(mut app, w, panes)
+        kind = draw(mut app.windows[w], app.frame)
+    }
+    let shown = submit(mut app.windows[w], kind)
+    app.windows[w].presented_ns = now
+    if changed { app.windows[w].hidden_since = if shown || app.windows[w].sh.has_pending_submit() { .None } else { .Some(now) } }
+    if !app.windows[w].sh.has_pending_submit() { for i in panes { app.frame.panes[i].state.mark_presented() } }
+}
+
+priv fn prepare(mut app: App, w: u64, panes: Vec<u64>) needs { ui.WindowHost } {
+    for i in panes {
+        if app.frame.panes[i].state.has_pending_snapshot() { app.frame.panes[i].state.flush_snapshot() }
+        if app.frame.panes[i].state.has_pending_media_sync() { app.frame.panes[i].state.sync_gpu_media(mut app.windows[w].sh) }
+        app.frame.panes[i].state.dirty = false
+    }
+    app.windows[w].dirty = false
+    app.windows[w].scene.invalidate()
+}
+
+priv fn draw(mut s: Surface, f: Frame) -> ui.engine.FrameKind needs { ui.WindowHost } {
+    let look = s.look
+    s.scene.step_host_with(f, mut s.sh) { f, mut v => draw_window(f, look, mut v) }
+}
+
+/// False when the desktop took no frame, which is how it says that nobody can see the window.
+priv fn submit(mut s: Surface, kind: ui.engine.FrameKind) -> bool needs { ui.WindowHost } {
+    s.sh.present(mut s.scene, kind, s.scene.wants_frame()) > 0
+}
+
+/// Lays the scene out again for a new size.
+priv fn resize_scene(mut s: Surface, mut f: Frame, ev: ui.engine.HostEvent) needs { ui.WindowHost } {
+    let look = s.look
+    if ui.engine.HostEvent.input(ev, 0.0, 0.0) is .Some(inp) {
+        s.scene.input_with(mut f, inp, { f, mut v => draw_window(f, look, mut v) }, ignore)
+    }
+}
+
+priv fn ignore(mut _f: Frame, move _m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> { move cmds }
+
+/// Draws twice, because text measured in the first pass is placed in the second.
+priv fn picture(mut app: App, path: str) -> bool needs { ui.WindowHost } {
+    for _pass in 0..2u64 {
+        let panes: Vec<u64> = []
+        for (id, _) in panes_in(app, 0) { if app.frame.pane_index(id) is .Some(i) { panes.push(i) } }
+        prepare(mut app, 0, panes)
+        let kind = draw(mut app.windows[0], app.frame)
+        let _ = app.windows[0].sh.present_offscreen(mut app.windows[0].scene, kind, false)
+    }
+    app.windows[0].sh.screenshot(path)
+}

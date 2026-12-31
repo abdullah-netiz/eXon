@@ -1,0 +1,219 @@
+/// What keys and the pointer do. EXON's own actions are tried first, then the terminal gets the rest.
+namespace exon.window
+
+priv fn handle(mut app: App, shells: view Shells, window: u64, ev: ui.engine.HostEvent, text: str, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+{
+    let .Some(w) = find_surface(app, window) else { return }
+    let kind = ev.kind
+    if kind == EV_WAKE { return }
+    if kind == ui.engine.EV_QUIT {
+        if held_ctrl_q(app, w) is .Some(key) {
+            pressed(mut app, shells, w, key, "", now)
+        } else if w == 0 {
+            app.quitting = true
+        } else {
+            put_back(mut app, shells, w, now)
+        }
+        return
+    }
+    if kind == ui.engine.EV_MODS { app.windows[w].mods = ev.mods }
+    // Any other event means the desktop is showing this window again.
+    if app.windows[w].hidden_since is .Some(_) {
+        app.windows[w].hidden_since = .None
+        app.windows[w].dirty = true
+    }
+    if kind == ui.engine.EV_RESIZE {
+        resized(mut app, shells, w, ev, now)
+        return
+    }
+    if kind == ui.engine.EV_FOCUS || kind == ui.engine.EV_BLUR {
+        app.windows[w].look.focused = kind == ui.engine.EV_FOCUS
+        if w == 0 { app.frame.focused = kind == ui.engine.EV_FOCUS }
+        if kind == ui.engine.EV_BLUR {
+            app.windows[w].tracker = ui.terminal.InputTracker.new()
+            app.windows[w].mods = 0
+        }
+        sync_layout(mut app, shells, now)
+        return
+    }
+    // The key that skips the startup animation still reaches the shell: people type early.
+    if kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT { app.boot.skip(now) }
+    if kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP {
+        app.windows[w].x = ev.a.to_f32() / 16.0
+        app.windows[w].y = ev.b.to_f32() / 16.0
+    }
+    if w == 0 && app.frame.commands is .Some(_) {
+        commands_input(mut app, shells, ev, text, now)
+        return
+    }
+    if (kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP) && pointer(mut app, shells, w, kind, now) { return }
+    pressed(mut app, shells, w, ev, text, now)
+}
+
+/// The window library closes the window on Ctrl+Q, which would take every terminal with it when a
+/// program such as nano asks for that very key. A close request that comes while Ctrl is held is
+/// that key press. X11 doesn't report held keys, so there Ctrl+Q still closes.
+priv fn held_ctrl_q(app: App, w: u64) -> Option<ui.engine.HostEvent> {
+    let held = app.windows[w].mods
+    if !ui.terminal.mods_from_host_for(held, .Other).ctrl { return .None }
+    let q: i32 = 'q'
+    .Some(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: held, a: q, b: 0, t_ns: 0 })
+}
+
+/// EXON's own keys first, then the terminal.
+priv fn pressed(mut app: App, shells: view Shells, w: u64, ev: ui.engine.HostEvent, text: str, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+{
+    let kind = ev.kind
+    if chord_from(ev) is .Some(chord) && app.frame.settings.keys.find(chord) is .Some(action) {
+        if perform(mut app, shells, w, action, now) { return }
+    }
+    if target(app, w, kind) is .Some(id) {
+        if kind == ui.engine.EV_DOWN { app.grabbed = .Some(id) }
+        if kind == ui.engine.EV_UP { app.grabbed = .None }
+        to_terminal(mut app, shells, w, id, ev, text, now)
+    }
+}
+
+priv fn resized(mut app: App, shells: view Shells, w: u64, ev: ui.engine.HostEvent, now: u64) needs { ui.WindowHost } {
+    let width = ev.a.to_f32() / 16.0
+    let height = ev.b.to_f32() / 16.0
+    if width <= 0.0 || height <= 0.0 { return }
+    app.windows[w].look.w = width
+    app.windows[w].look.h = height
+    if w == 0 {
+        app.frame.w = width
+        app.frame.h = height
+    }
+    resize_scene(mut app.windows[w], mut app.frame, ev)
+    // The window may have moved to a screen with another scale.
+    fit_text(mut app, w)
+    sync_layout(mut app, shells, now)
+}
+
+priv fn focus_pane(mut app: App, shells: view Shells, id: u64, now: u64) needs { ui.WindowHost } {
+    app.frame.tabs[app.frame.active].tree.focus(id)
+    sync_layout(mut app, shells, now)
+}
+
+/// Handles tabs, buttons and dividers. True when the terminal should not see the event.
+priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) -> bool
+    needs { ui.WindowHost, std.Log }
+{
+    let x = app.windows[w].x
+    let y = app.windows[w].y
+    if app.dragging is .Some(d) {
+        if kind == ui.engine.EV_MOVE && app.frame.tabs[app.frame.active].tree.drag(d, x, y) { sync_layout(mut app, shells, now) }
+        if kind == ui.engine.EV_UP { app.dragging = .None }
+        return true
+    }
+    if app.grabbed is .Some(_) { return false }
+    let spot = window_spot(app, w, x, y)
+    let _ = app.windows[w].sh.set_cursor(match spot {
+        .Tab(_) | .PopOut(_) | .PutBack => .Pointer
+        .Divider(d) => if d.axis is .Across { .ResizeEW } else { .ResizeNS }
+        .Terminal(_) | .Nothing => .Default
+    })
+    if kind != ui.engine.EV_DOWN { return !(spot is .Terminal(_)) }
+    match spot {
+        .Tab(i) => select_tab(mut app, shells, i, now)
+        .PopOut(panel) => pop_panel(mut app, shells, panel, now)
+        .PutBack => put_back(mut app, shells, w, now)
+        .Divider(d) => app.dragging = .Some(d)
+        .Terminal(id) => {
+            if w == 0 && app.frame.current() != .Some(id) { focus_pane(mut app, shells, id, now) }
+            return false
+        }
+        .Nothing => {}
+    }
+    true
+}
+
+@derive(Copy, Eq, Show)
+pub enum Spot {
+    Tab { index: u64 }
+    PopOut { panel: exon.settings.Panel }
+    PutBack
+    Divider { divider: exon.layout.Divider }
+    Terminal { id: u64 }
+    Nothing
+}
+
+priv fn window_spot(app: App, w: u64, x: f32, y: f32) -> Spot {
+    let look = app.windows[w].look
+    match look.shows {
+        .Main => app.frame.spot_at(x, y)
+        .Panel(_) => if holds(pop_button(popped_panel_rect(look)), x, y) { .PutBack } else { .Nothing }
+        .Pane(id) => if holds(pop_button(ui.Rect.new(8.0, 2.0, look.w - 16.0, 20.0)), x, y) {
+            .PutBack
+        } else if y >= POPPED_BAR { .Terminal { id } } else { .Nothing }
+    }
+}
+
+/// What is under a point of the main window.
+pub fn Frame.spot_at(f: Frame, x: f32, y: f32) -> Spot {
+    if f.tab_at(x, y) is .Some(index) { return .Tab { index } }
+    for slot in f.slots() { if holds(pop_button(slot.rect), x, y) { return .PopOut { panel: slot.panel } } }
+    let placed = f.placement()
+    for d in placed.dividers { if d.rect.holds(x, y) { return .Divider { divider: d } } }
+    for p in placed.panes { if p.rect.holds(x, y) { return .Terminal { id: p.id } } }
+    .Nothing
+}
+
+priv fn holds(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+/// The pane an event is for: the pointer's while it is over one or held down in one, the keyboard's
+/// otherwise.
+priv fn target(app: App, w: u64, kind: u32) -> Option<u64> {
+    if app.windows[w].look.shows is .Pane(id) { return .Some(id) }
+    if w != 0 { return .None }
+    if kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP || kind == ui.engine.EV_SCROLL {
+        if app.grabbed is .Some(id) { return .Some(id) }
+        return if app.frame.spot_at(app.windows[w].x, app.windows[w].y) is .Terminal(id) { .Some(id) } else { .None }
+    }
+    app.frame.current()
+}
+
+priv fn to_terminal(mut app: App, shells: view Shells, w: u64, id: u64, ev: ui.engine.HostEvent, text: str, now: u64) needs { ui.WindowHost } {
+    let .Some(i) = app.frame.pane_index(id) else { return }
+    if !app.frame.panes[i].running && ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ENTER {
+        close_pane(mut app, shells, id, now)
+        return
+    }
+    let r = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    for (pane, at) in panes_in(app, w) { if pane == id { r = at } }
+    if app.frame.panes[i].state.has_pending_snapshot() { app.frame.panes[i].state.flush_snapshot() }
+    let context = ui.terminal.InputContext {
+        overlay_open: !(app.frame.panes[i].state.overlay is ui.terminal.Overlay.None)
+        has_selection: app.frame.panes[i].state.selection is .Some(_)
+        platform: .Other
+    }
+    // The terminal wants points inside itself, in the event and beside it.
+    let x = app.windows[w].x - r.x
+    let y = app.windows[w].y - r.y
+    let local = ui.engine.HostEvent { t_ns: now, ..ev }
+    if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+        local.a = (x * 16.0).to_i32()
+        local.b = (y * 16.0).to_i32()
+    }
+    let size = app.frame.panes[i].state.term.size()
+    let metrics = app.frame.panes[i].state.metrics
+    let input = ui.terminal.translate_host_event(local, metrics, size, x, y, context, text, mut app.windows[w].tracker)
+    if input is .Some(inp) {
+        let actions: Vec<ui.terminal.PaneAction> = []
+        app.frame.panes[i].state.handle_input(inp, now, mut actions)
+        dispatch(mut app, shells, id, move actions, now, true)
+    }
+}
+
+priv fn read_ime(sh: ui.Window, kind: u32, mut scratch: buf<u8>) -> str needs { ui.WindowHost } {
+    if kind != ui.engine.EV_PREEDIT && kind != ui.engine.EV_COMMIT { return "" }
+    let got = {
+        let into = std.buf.slice_u8_mut(mut scratch, 0, 1024)
+        if kind == ui.engine.EV_PREEDIT { sh.ime_preedit(mut into) } else { sh.ime_commit(mut into) }
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..got { out.push_byte(scratch.get(i)) }
+    out.into_str_lossy()
+}

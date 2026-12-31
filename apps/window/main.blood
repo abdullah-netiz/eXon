@@ -1,0 +1,332 @@
+namespace exon.window
+
+priv const EVENTS: u64 = 32
+/// Shell output, keys and new readings all end the wait early, so a long one costs nothing.
+priv const IDLE_WAIT_MS: u64 = 1_000
+/// Each window has its own connection to the desktop and only one can be waited on, so the others
+/// are looked at this often.
+priv const SEVERAL_WAIT_MS: u64 = 50
+priv const MS: u64 = 1_000_000
+
+priv struct App {
+    /// The main window is always first.
+    windows: Vec<Surface>
+    frame: Frame
+    home: Home
+    theme: ui.terminal.Theme
+    metrics: ui.terminal.CellMetrics
+    color_icons: bool
+    /// The colors and text size on screen, which differ from the settings during a preview.
+    worn: exon.theme.Colors
+    font_pt: f32
+    /// The settings file as last read or written.
+    settings_text: str
+    /// `--theme`, until another theme is picked.
+    theme_for_now: Option<str>
+    boot: exon.boot.Boot
+    boot_step: u64 = 0
+    /// Numbers tabs, panes and windows alike. Never reused, so a late message can't reach a newcomer.
+    next_id: u64 = 1
+    /// The divider being dragged.
+    dragging: Option<exon.layout.Divider> = .None
+    /// The pane the mouse button went down in, which gets the pointer until it is released.
+    grabbed: Option<u64> = .None
+    keeper: Option<Keeper> = .None
+    /// The arrangement may differ from what `keeper` last wrote.
+    remember: bool = false
+    offscreen: bool
+    quitting: bool = false
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live
+        std.sys.Poll.Live, std.os.Libc, pty.PtySys, ui.terminal.KittyTransferSys, ui.WindowHost, UiWake, ProcessEnv
+        std.tasks.Tasks = std.tasks.PoolTasks
+    } {
+        provide { std.Log.Null } {
+            provide { log.Stderr(log.Stderr.Config { format: .Text, min_level: .Warn }) } {
+                std.sys.Process.ignore_sigpipe()
+                let args = std.os.args()
+                if args.contains("--help") || args.contains("-h") {
+                    std.sys.Stdio.eprintln(HELP.trim())
+                    return 0
+                }
+                try { start(parse_options(args.view_of())?)? } catch {
+                    BadOption { message } => {
+                        std.sys.Stdio.eprintln("exon-window: $message")
+                        2
+                    }
+                    std.sys.IoError { kind, path } => {
+                        std.sys.Stdio.eprintln("exon-window: $path: ${std.text.show(kind)}")
+                        1
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn start(o: Options) -> u8
+    needs { ui.WindowHost, UiWake, ProcessEnv, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Poll, std.sys.Process, std.Log }
+    fails { std.sys.IoError }
+{
+    let home = locate_home()
+    if choose_present_mode() { home.private.push(PRESENT_MODE.clone()) }
+    // A file that can't be read must not keep the terminal from opening.
+    let unreadable = ""
+    let text = try { read_settings(home.settings_file)? } catch {
+        std.sys.IoError { kind, .. } => {
+            unreadable = "settings.toml can't be read: ${std.text.show(kind)}"
+            ""
+        }
+        std.Malformed { .. } => {
+            unreadable = "settings.toml is not UTF-8 text"
+            ""
+        }
+    }
+    let app = open_app(o, move home, text)
+    if !unreadable.is_empty() { app.frame.problem = unreadable }
+    if !app.windows[0].sh.is_open() {
+        std.sys.Stdio.eprintln("exon-window: could not open a window. EXON needs a Vulkan driver and a Wayland or X11 session.")
+        return 1
+    }
+    if !o.resume { return serve(mut app, o)? }
+    // Two windows writing one session would overwrite each other, so only the first remembers.
+    std.sys.Fs.make_dir_all(app.home.state)?
+    let path = std.path.join(app.home.state, "session.json")
+    match std.sys.Fs.try_lock_path("$path.lock")? {
+        .Some(lock) => {
+            defer std.sys.Fs.Lock.release(move lock)
+            app.keeper = .Some(Keeper { path, text: read_text(path) ?? "", saved_ns: 0 })
+            serve(mut app, o)?
+        }
+        .None => serve(mut app, o)?
+    }
+}
+
+/// Runs the workers for as long as the window is open.
+priv fn serve(mut app: App, o: Options) -> u8
+    needs { ui.WindowHost, UiWake, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Poll, std.sys.Process, std.Log }
+    fails { std.sys.IoError }
+{
+    let host = app.windows[0].sh.host_handle()
+    let poller = std.sys.Poll.open()?
+    let waker = poller.waker(SHELL_WAKER_TOKEN)?
+    let shared = shells_new_shared(move poller, host)
+    let feed = std.sync.Shared.new_mutex<Feed>(Feed { latest: [], settings: [], watched: true })
+    let stop = std.sync.WaitFlag.new()
+    let parent_tid = std.perf.thread_id()
+    let files = Files { keywords: app.home.keywords_file.clone(), settings: app.home.settings_file.clone(), settings_text: app.settings_text.clone() }
+    let code: u8 = 0
+    scope {
+        let worker = fork { shell_worker(parent_tid, shared.share()) }
+        let sampler = fork { sampler_worker(feed.share(), stop, host, files, parent_tid) }
+        if shells_is_inline_fallback(shared) {
+            std.sys.Stdio.eprintln("exon-window: this system does not allow the threads EXON needs")
+            code = 1
+        } else {
+            let shells = Shells { shared: shared.share(), waker: waker.share() }
+            code = run(mut app, o, shells, feed)
+            let Shells { shared: mine, waker: my_waker } = move shells
+            shells_release_shared(move mine)
+            std.sys.Waker.release(move my_waker)
+        }
+        stop.notify_all()
+        shells_signal_shutdown(shared, waker)
+        std.tasks.Task.join_ok(move sampler)
+        std.tasks.Task.join_ok(move worker)
+    }
+    std.sync.WaitFlag.close(move stop)
+    std.sync.Shared.release_mutex(move feed)
+    shells_release_shared(move shared)
+    std.sys.Waker.release(move waker)
+    for i in 0..app.frame.panes.len() {
+        let w = surface_of(app, app.frame.panes[i].id)
+        app.frame.panes[i].state.release_gpu_media(mut app.windows[w].sh)
+    }
+    while app.windows.try_pop() is .Some(s) { close_surface(move s) }
+    code
+}
+
+priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.WindowHost, std.sys.Clock } {
+    let offscreen = o.screenshot is .Some(_)
+    let exon.settings.Loaded { settings, problems } = exon.settings.read(text)
+    if o.theme is .Some(name) { settings.colors = exon.theme.Colors { theme: name.clone(), tuning: settings.colors.tuning } }
+    let palette = settings.colors.palette()
+    let mode: ui.SurfaceMode = if offscreen { .Headless { scale: .Retina2x } } else { .Standard { min_w_pt: 480.0, min_h_pt: 300.0 } }
+    let main = open_surface(MAIN, Look { shows: .Main, w: o.width, h: o.height, focused: true }, "EXON", mode)
+    let now = std.sys.Clock.now()
+    let boot = exon.boot.Boot.start(o.boot ?? settings.startup, now, now)
+    App {
+        theme: terminal_theme(palette)
+        metrics: measure(main.sh, offscreen, settings.font_size)
+        worn: settings.colors.clone(), font_pt: settings.font_size, settings_text: text.clone(), theme_for_now: o.theme.clone()
+        color_icons: main.sh.has_cap(ui.CAP_ICONS)
+        frame: Frame {
+            w: o.width, h: o.height, focused: true, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0
+            home: home.dir.clone(), keywords: [], panels: settings.show_panels, popped: [], boot: boot.frame(now)
+            problem: problem_line(problems), hint: palette_hint(settings.keys), commands: .None, settings
+        }
+        windows: [main], home, boot, offscreen
+    }
+}
+
+priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.Shared<std.sync.Mutex<Feed>>) -> u8
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.Log }
+{
+    let started = std.sys.Clock.now()
+    if app.keeper is .Some(k) && read_session(k.text) is .Some(s) { restore(mut app, shells, s, started) }
+    if app.frame.tabs.is_empty() && !new_tab(mut app, shells, "", started) { return 1 }
+    let events = std.buf.filled<ui.engine.HostEvent>(EVENTS, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let ime = std.buf.filled<u8>(1024, 0)
+    let typed = o.typed.is_empty()
+    while !app.quitting {
+        let now = std.sys.Clock.now()
+        apply_shell_events(mut app, shells, now)
+        if take_snapshot(mut app, feed) is .Some(text) && text != app.settings_text { reload(mut app, shells, text, now) }
+        update_clock(mut app)
+        update_boot(mut app, now)
+        tick_panes(mut app, shells, now)
+        // The last shell may just have ended; waiting for another event would keep the window up.
+        if app.quitting { break }
+        if app.offscreen {
+            let age = now - started
+            if !typed && age > o.shot_ms * MS / 3 {
+                typed = true
+                if app.frame.current() is .Some(id) { send(shells, id, std.bytes.Bytes.from_vec(std.bytes.of_str("${o.typed}\r"))) }
+            }
+            if age >= o.shot_ms * MS { return if picture(mut app, o.screenshot ?? "") { 0 } else { 1 } }
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        for w in 0..app.windows.len() { present(mut app, w, now) }
+        remember(mut app, now, false)
+        listen(mut app, shells, mut events, mut ime)
+    }
+    remember(mut app, std.sys.Clock.now(), true)
+    0
+}
+
+/// Waits in the focused window, so typing is never late, then collects from the others.
+priv fn listen(mut app: App, shells: view Shells, mut events: buf<ui.engine.HostEvent>, mut ime: buf<u8>)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.Log }
+{
+    let first: u64 = MAIN
+    for s in app.windows { if s.look.focused { first = s.id } }
+    let order: Vec<u64> = [first]
+    for s in app.windows { if s.id != first { order.push(s.id) } }
+    let wait = wait_ms(app, std.sys.Clock.now())
+    for id in order {
+        // An earlier event may have closed this one.
+        let .Some(w) = find_surface(app, id) else { continue }
+        let count = {
+            let into = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, EVENTS)
+            app.windows[w].sh.poll(if id == first { wait } else { 0 }, mut into)
+        }
+        for i in 0..count {
+            let .Some(at) = find_surface(app, id) else { break }
+            let ev = events.get(i)
+            let text = read_ime(app.windows[at].sh, ev.kind, mut ime)
+            handle(mut app, shells, id, ev, text, std.sys.Clock.now())
+        }
+    }
+}
+
+priv fn tick_panes(mut app: App, shells: view Shells, now: u64) needs { ui.WindowHost } {
+    for id in [p.id for p in app.frame.panes] {
+        let .Some(i) = app.frame.pane_index(id) else { continue }
+        let actions: Vec<ui.terminal.PaneAction> = []
+        app.frame.panes[i].state.tick(now, mut actions)
+        dispatch(mut app, shells, id, move actions, now, false)
+    }
+}
+
+// Time
+
+/// Takes the newest reading, and tells the sampler whether anyone is looking. Answers the settings
+/// file's text when it changed.
+priv fn take_snapshot(mut app: App, feed: view std.sync.Shared<std.sync.Mutex<Feed>>) -> Option<str> {
+    let watched = readings_visible(app)
+    let (got, text) = std.sync.Shared.with_mutex<Feed, (Option<Snapshot>, Option<str>)>(feed, |mut f: Feed| -> (Option<Snapshot>, Option<str>) {
+        f.watched = watched
+        (f.latest.try_remove(0), f.settings.try_remove(0))
+    })
+    if move got is .Some(s) {
+        let Snapshot { vitals, keywords } = move s
+        app.frame.vitals = move vitals
+        app.frame.keywords = move keywords
+        mark_panels(mut app, exon.settings.panels())
+    }
+    text
+}
+
+priv fn update_clock(mut app: App) needs { std.sys.Clock } {
+    let wall = std.sys.Clock.wall()
+    let local = try { std.time.local(wall)? } catch { std.sys.IoError { .. } => std.time.utc(wall) }
+    let clock = "${exon.telemetry.two(local.time.hour.to_u64())}:${exon.telemetry.two(local.time.minute.to_u64())}:${exon.telemetry.two(local.time.second.to_u64())}"
+    if clock == app.frame.clock { return }
+    app.frame.clock = clock
+    mark_panels(mut app, [.System])
+    let date = "${local.date}"
+    if date != app.frame.date {
+        app.frame.date = date
+        mark_main(mut app)
+    }
+}
+
+priv fn update_boot(mut app: App, now: u64) {
+    if app.frame.boot.phase is .Done { return }
+    let next = app.boot.frame(now)
+    // Glitches change in steps; only the fade needs every frame.
+    let step = now / exon.boot.STEP_NS
+    if step != app.boot_step || next.phase is .Reveal | .Done {
+        app.boot_step = step
+        app.frame.boot = move next
+        mark_main(mut app)
+    }
+}
+
+priv fn wait_ms(app: App, now: u64) -> u64 {
+    let wait = if app.windows.len() > 1 { SEVERAL_WAIT_MS } else { IDLE_WAIT_MS }
+    if app.frame.boot.phase is .Reveal { wait = 16 } else if !(app.frame.boot.phase is .Done) { wait = 25 }
+    for w in 0..app.windows.len() {
+        // Nothing drawn for a hidden window would be seen, so nothing is due.
+        if app.windows[w].hidden_since is .Some(_) { continue }
+        if app.windows[w].sh.has_pending_submit() { return 0 }
+        let changed = app.windows[w].dirty
+        for (id, _) in panes_in(app, w) {
+            if app.frame.pane_index(id) is .Some(i) && (app.frame.panes[i].state.dirty || app.frame.panes[i].state.has_pending_snapshot()) { changed = true }
+        }
+        let since = now - std.num.min(app.windows[w].presented_ns, now)
+        if changed { wait = std.num.min(wait, if since >= FRAME_NS { 0 } else { (FRAME_NS - since + MS - 1) / MS }) }
+    }
+    for p in app.frame.panes {
+        if p.state.next_tick_deadline_ns(now) is .Some(at) { wait = std.num.min(wait, if at > now { (at - now + MS - 1) / MS } else { 0 }) }
+    }
+    wait
+}
+
+priv fn measure(sh: ui.Window, offscreen: bool, pt: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let base = ui.terminal.CellMetrics.default_mono()
+    let scale = if offscreen { 2.0 } else if sh.window_display() is .Some(d) && d.scale > 0.0 { d.scale * std.f32.max(sh.ui_scale(), 0.1) } else { 1.0 }
+    let ten = sh.measure_text("MMMMMMMMMM", pt, ui.FACE_MONO, "")
+    let cell_w = if std.f32.is_finite(ten) && ten >= 20.0 { ten / 10.0 } else { base.cell_w }
+    if sh.font_metrics(pt, ui.FACE_MONO) is .Some(m) && m.valid() {
+        return ui.terminal.CellMetrics { cell_w, cell_h: m.line_h() * 1.12, ascent: m.ascent, descent: m.descent, pad_x: 8.0, pad_y: 6.0, scale_factor: scale }
+    }
+    ui.terminal.CellMetrics { cell_w, scale_factor: scale, ..base }
+}
+
+priv fn terminal_theme(p: exon.theme.Palette) -> ui.terminal.Theme {
+    let ansi = [srgb(p.bg); 16]
+    for i in 0..16u64 { ansi[i] = srgb(p.ansi[i]) }
+    ui.terminal.Theme {
+        fg: srgb(p.text), bg: srgb(p.bg), cursor: srgb(p.accent), cursor_text: srgb(p.bg)
+        selection_bg: srgb(p.border_active), selection_alpha: 0.35
+        match_bg: srgb(p.border), active_match_bg: srgb(p.warn), link_color: srgb(p.ansi[14])
+        ansi
+    }
+}
+
+priv fn srgb(c: exon.theme.Rgb) -> ui.terminal.Srgb { ui.terminal.Srgb { r: c.r, g: c.g, b: c.b } }

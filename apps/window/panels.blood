@@ -1,0 +1,153 @@
+/// The side panels: what each one shows, and where it goes. The settings say which dock has which. A panel draws into whatever space it is
+/// given, so the same code serves the docks and a popped-out window.
+namespace exon.window
+
+priv const PANEL_GAP: f32 = 8.0
+priv const HEAD: f32 = 20.0
+priv const ROW: f32 = 16.0
+
+@derive(Copy)
+pub struct Slot {
+    pub panel: exon.settings.Panel
+    pub rect: ui.Rect
+}
+
+/// A comfortable first size for the panel in a window of its own.
+pub fn panel_window_size(p: exon.settings.Panel) -> (f32, f32) {
+    match p {
+        .System => (340.0, 110.0)
+        .Processor => (400.0, 180.0)
+        .Memory => (360.0, 110.0)
+        .Disk => (320.0, 90.0)
+        .Processes => (340.0, 380.0)
+        .Network => (400.0, 270.0)
+        .Keywords => (400.0, 380.0)
+    }
+}
+
+/// The panels still in the docks, with their places.
+pub fn Frame.slots(f: Frame) -> Vec<Slot> {
+    if !f.shows_panels() { return [] }
+    let slots: Vec<Slot> = []
+    f.dock(f.settings.docks.left, GAP, LEFT, mut slots)
+    f.dock(f.settings.docks.right, f.w - RIGHT - GAP, RIGHT, mut slots)
+    slots
+}
+
+priv fn Frame.dock(f: Frame, panels: Vec<exon.settings.Panel>, x: f32, w: f32, mut slots: Vec<Slot>) {
+    let shown = [p for p in panels if !f.popped.contains(p)]
+    let y = BAR + 6.0
+    let bottom = f.h - STATUS - 4.0
+    // Lists share whatever the other panels leave.
+    let fixed: f32 = 0.0
+    let lists: f32 = 0.0
+    for p in shown { if fixed_height(f, p) is .Some(h) { fixed += h + PANEL_GAP } else { lists += 1.0 } }
+    let list = std.f32.max((bottom - y - fixed - PANEL_GAP * std.f32.max(lists - 1.0, 0.0)) / std.f32.max(lists, 1.0), HEAD + ROW)
+    for p in shown {
+        let h = fixed_height(f, p) ?? list
+        // Half a point of slack, because shares are rounded.
+        if y + h > bottom + 0.5 { return }
+        slots.push(Slot { panel: p, rect: ui.Rect.new(x, y, w, h) })
+        y += h + PANEL_GAP
+    }
+}
+
+/// How tall a panel is in a dock, or `.None` for one that uses any height.
+priv fn fixed_height(f: Frame, p: exon.settings.Panel) -> Option<f32> {
+    match p {
+        .System => .Some(66.0)
+        .Processor => .Some(70.0)
+        .Memory => .Some(if f.vitals.memory is .Some(_) { 62.0 } else { HEAD })
+        .Disk => .Some(52.0)
+        .Network => .Some(170.0)
+        .Processes | .Keywords => .None
+    }
+}
+
+/// True while a side has anything docked; an empty dock gives its space to the terminal.
+priv fn dock_in_use(f: Frame, panels: Vec<exon.settings.Panel>) -> bool { panels.any { p => !f.popped.contains(p) } }
+
+/// The small square at the right of a heading that pops a panel out or puts it back.
+pub fn pop_button(r: ui.Rect) -> ui.Rect { ui.Rect.new(r.x + r.w - 16.0, r.y + 3.0, 16.0, 16.0) }
+
+pub fn draw_panel(f: Frame, panel: exon.settings.Panel, r: ui.Rect, out: bool, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let note = panel_note(f, panel)
+    heading(mut v, p, r, panel.title(), note, out)
+    let body = ui.Rect.new(r.x, r.y + HEAD, r.w, std.f32.max(r.h - HEAD, 1.0))
+    match panel {
+        .System => {
+            let size = std.f32.min(r.w * 0.1466, (r.h - 24.0) / 1.2)
+            label(mut v, r.x, r.y + 22.0, r.w, f.clock, size, p.text, .Center)
+        }
+        .Processor => graph(mut v, p, ui.Rect.new(body.x, body.y, body.w, body.h - 4.0), f.vitals.cpu_history, 1.0, p.accent)
+        .Memory => memory(f, body, mut v)
+        .Disk => pair(mut v, p, body.x, body.y, body.w, "READ", "WRITE", f.vitals.disk)
+        .Processes => processes(f, body, mut v)
+        .Network => network(f, body, mut v)
+        .Keywords => keywords(f, body, mut v)
+    }
+}
+
+priv fn panel_note(f: Frame, panel: exon.settings.Panel) -> str {
+    match panel {
+        .System => if f.vitals.uptime is .Some(s) { "up ${exon.telemetry.uptime_text(s)}" } else { "" }
+        .Processor => if f.vitals.cpu is .Some(c) { percent(c) } else { "--" }
+        .Memory => if f.vitals.memory is .Some(m) {
+            "${exon.telemetry.bytes_text(used_kb(m) * 1024)} / ${exon.telemetry.bytes_text(m.total_kb * 1024)}"
+        } else { "unavailable" }
+        .Disk => ""
+        .Processes => "${f.vitals.process_count}"
+        .Network => if f.vitals.interface is .Some(name) { "online  $name" } else { "offline" }
+        .Keywords => "${f.keywords.len()}"
+    }
+}
+
+priv fn used_kb(m: exon.telemetry.Memory) -> u64 { m.total_kb - std.num.min(m.available_kb, m.total_kb) }
+
+priv fn memory(f: Frame, r: ui.Rect, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let .Some(m) = f.vitals.memory else { return }
+    let bar = std.f32.max(r.h - 24.0, 8.0)
+    cells(mut v, p, ui.Rect.new(r.x, r.y, r.w, bar), share(used_kb(m), m.total_kb))
+    let y = r.y + bar + 6.0
+    let swap = m.swap_total_kb - std.num.min(m.swap_free_kb, m.swap_total_kb)
+    label(mut v, r.x, y, r.w, "SWAP", TINY, p.text_faint, .Left)
+    label(mut v, r.x, y, r.w, percent(share(swap, m.swap_total_kb)), TINY, p.text_dim, .Right)
+    meter(mut v, p, ui.Rect.new(r.x + 36.0, y + 5.0, r.w - 76.0, 3.0), share(swap, m.swap_total_kb))
+}
+
+priv fn processes(f: Frame, r: ui.Rect, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let y = r.y + 1.0
+    for proc in f.vitals.processes {
+        if y + ROW > r.y + r.h { return }
+        label(mut v, r.x, y, r.w - 60.0, fit(proc.name, r.w - 60.0, SMALL), SMALL, p.text_dim, .Left)
+        label(mut v, r.x, y, r.w, percent(proc.cpu), SMALL, if proc.cpu >= 0.5 { p.warn } else { p.text }, .Right)
+        y += ROW
+    }
+}
+
+priv fn network(f: Frame, r: ui.Rect, mut v: ui.View<Msg>) {
+    let p = f.palette
+    pair(mut v, p, r.x, r.y, r.w, "DOWN", "UP", f.vitals.traffic)
+    // One scale for both, never finer than 10 KB/s, so idle chatter looks idle.
+    let top = f.vitals.outbound_history.peak(f.vitals.inbound_history.peak(10_240.0))
+    let room = std.f32.max(r.h - 64.0, 10.0)
+    let down = room * 0.6
+    graph(mut v, p, ui.Rect.new(r.x, r.y + 38.0, r.w, down), f.vitals.inbound_history, top, p.accent)
+    graph(mut v, p, ui.Rect.new(r.x, r.y + 42.0 + down, r.w, room - down), f.vitals.outbound_history, top, p.text_dim)
+    label(mut v, r.x, r.y + room + 46.0, r.w, "peak ${exon.telemetry.bytes_text(top.to_u64())}/s", TINY, p.text_faint, .Right)
+}
+
+priv fn keywords(f: Frame, r: ui.Rect, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let y = r.y + 1.0
+    if f.keywords.is_empty() { label(mut v, r.x, y, r.w, "exon key add NAME", SMALL, p.text_faint, .Left) }
+    for k in f.keywords {
+        if y + ROW > r.y + r.h { return }
+        fill(mut v, r.x, y + 4.0, 3.0, 7.0, p.accent, 0.8)
+        label(mut v, r.x + 10.0, y, r.w - 10.0, fit(k, r.w - 10.0, SMALL), SMALL, p.text_dim, .Left)
+        y += ROW
+    }
+}

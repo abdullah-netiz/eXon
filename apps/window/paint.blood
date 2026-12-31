@@ -1,0 +1,104 @@
+/// The drawing vocabulary. Every part of the interface is built from these, so it all looks like one
+/// instrument.
+namespace exon.window
+
+/// `out` is true in a window of its own, where the button puts the panel back.
+priv fn heading(mut v: ui.View<Msg>, p: exon.theme.Palette, r: ui.Rect, title: str, note: str, out: bool) {
+    fill(mut v, r.x, r.y, r.w, 1.0, p.border, 1.0)
+    fill(mut v, r.x, r.y, 14.0, 2.0, p.accent, 1.0)
+    label(mut v, r.x, r.y + 4.0, r.w, title, SMALL, p.text, .Left)
+    label(mut v, r.x, r.y + 4.0, r.w - 20.0, note, SMALL, p.text_dim, .Right)
+    pop_icon(mut v, p, pop_button(r), out)
+}
+
+/// A window with a smaller one leaving it, or coming back into it. Drawn, because the font has no
+/// such symbol.
+priv fn pop_icon(mut v: ui.View<Msg>, p: exon.theme.Palette, r: ui.Rect, out: bool) {
+    outline(mut v, ui.Rect.new(r.x + 3.0, r.y + 4.0, 9.0, 9.0), p.text_faint)
+    if out { fill(mut v, r.x + 5.0, r.y + 7.0, 4.0, 4.0, p.accent, 1.0) } else { fill(mut v, r.x + 9.0, r.y + 2.0, 5.0, 5.0, p.accent, 1.0) }
+}
+
+priv fn pair(mut v: ui.View<Msg>, p: exon.theme.Palette, x: f32, y: f32, w: f32, first: str, second: str, t: Option<exon.telemetry.Traffic>) {
+    let half = w / 2.0
+    label(mut v, x, y, half, first, TINY, p.text_faint, .Left)
+    label(mut v, x + half, y, half, second, TINY, p.text_faint, .Left)
+    let (a, b) = if t is .Some(r) { ("${exon.telemetry.bytes_text(r.inbound)}/s", "${exon.telemetry.bytes_text(r.outbound)}/s") } else { ("--", "--") }
+    label(mut v, x, y + 13.0, half, a, 13.0, p.text, .Left)
+    label(mut v, x + half, y + 13.0, half, b, 13.0, p.text, .Left)
+}
+
+/// Columns from the right edge, newest last; the empty part shows how much history is missing.
+priv fn graph(mut v: ui.View<Msg>, p: exon.theme.Palette, r: ui.Rect, h: exon.telemetry.History, top: f32, color: exon.theme.Rgb) {
+    fill(mut v, r.x, r.y, r.w, r.h, p.surface, 1.0)
+    for i in 1..4u64 { fill(mut v, r.x, r.y + r.h * i.to_f32() / 4.0, r.w, 0.5, p.border, 0.35) }
+    let step = r.w / exon.telemetry.HISTORY.to_f32()
+    let first = exon.telemetry.HISTORY - h.len()
+    for i in 0..h.len() {
+        let tall = std.f32.max(r.h * std.f32.clamp(h.at(i) / top, 0.0, 1.0), 1.0)
+        let x = r.x + step * (first + i).to_f32()
+        fill(mut v, x, r.y + r.h - tall, step - 1.0, tall, color, 0.35)
+        fill(mut v, x, r.y + r.h - tall, step - 1.0, 1.5, color, 1.0)
+    }
+}
+
+/// A two-row grid of cells that light up with the share used.
+priv fn cells(mut v: ui.View<Msg>, p: exon.theme.Palette, r: ui.Rect, used: f32) {
+    let cols: u64 = 29
+    let lit = (used * cols.to_f32() * 2.0 + 0.5).to_u64()
+    let step = r.w / cols.to_f32()
+    for i in 0..cols * 2 {
+        let x = r.x + step * (i / 2).to_f32()
+        let y = r.y + (i % 2).to_f32() * (r.h / 2.0)
+        if i < lit { fill(mut v, x, y, step - 2.0, r.h / 2.0 - 2.0, p.accent, 0.9) } else { fill(mut v, x, y, step - 2.0, r.h / 2.0 - 2.0, p.surface_high, 1.0) }
+    }
+}
+
+priv fn meter(mut v: ui.View<Msg>, p: exon.theme.Palette, r: ui.Rect, used: f32) {
+    fill(mut v, r.x, r.y, r.w, r.h, p.surface_high, 1.0)
+    fill(mut v, r.x, r.y, r.w * used, r.h, p.accent, 1.0)
+}
+
+priv fn fill(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: exon.theme.Rgb, a: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ink(c, a) })
+}
+
+priv fn outline(mut v: ui.View<Msg>, r: ui.Rect, c: exon.theme.Rgb) {
+    let _ = v.paint_rect(ui.PaintRect { at: r, fill: ui.Color.clear(), border_w: 1.0, border_color: ink(c, 1.0) })
+}
+
+priv fn label(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, size: f32, c: exon.theme.Rgb, align: ui.TextAlign) {
+    if text.is_empty() { return }
+    let font = ui.Font { face: ui.FACE_MONO, explicit_face: true, size_pt: size, align, tabular_digits: true }
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, w, size * 1.4), color: ink(c, 1.0), font })
+}
+
+priv fn glyph_at(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, glyph: str, size: f32, c: exon.theme.Rgb, a: f32) {
+    let font = ui.Font { face: ui.FACE_MONO, explicit_face: true, size_pt: size }
+    let _ = v.paint_text(glyph, ui.PaintText { at: ui.Rect.new(x, y, w * 1.5, h * 1.2), color: ink(c, a), font })
+}
+
+pub fn ink(c: exon.theme.Rgb, a: f32) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, a) }
+
+priv fn share(part: u64, whole: u64) -> f32 {
+    if whole == 0 { 0.0 } else { std.f32.clamp(part.to_f32() / whole.to_f32(), 0.0, 1.0) }
+}
+
+pub fn percent(v: f32) -> str { "${(v * 100.0 + 0.5).to_u64()}%" }
+
+/// Cuts text to what fits, marking the cut. Fixed-width letters are 0.6 of their size wide.
+pub fn fit(text: str, w: f32, size: f32) -> str {
+    // The small extra keeps 5 letters fitting in the width of exactly 5 letters after rounding.
+    let room = (w / (size * 0.6) + 0.01).to_u64()
+    let count: u64 = 0
+    for _c in text.chars() { count += 1 }
+    if count <= room { return text.clone() }
+    let out = ""
+    let n: u64 = 1
+    for c in text.chars() {
+        if n >= room { break }
+        std.text.push_scalar(mut out, c)
+        n += 1
+    }
+    out.push("…")
+    out
+}

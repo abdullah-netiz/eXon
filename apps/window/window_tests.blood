@@ -1,0 +1,281 @@
+namespace exon.window
+
+test "a reported folder is decoded" {
+    assert decode_cwd("file://fedora/home/me/My%20Work") == .Some("/home/me/My Work")
+    assert decode_cwd("/plain/path") == .Some("/plain/path")
+    assert decode_cwd("file://host") is .None
+    assert decode_cwd("relative") is .None
+    assert decode_cwd("/a%zz%4") == .Some("/a%zz%4")
+    assert decode_cwd("/a%1b[31mb") == .Some("/a[31mb")
+}
+
+test "folders under home are shortened" {
+    assert short_cwd("/home/me", "/home/me") == "~"
+    assert short_cwd("/home/me/x", "/home/me") == "~/x"
+    assert short_cwd("/home/meadow", "/home/me") == "/home/meadow"
+}
+
+test "text is cut to fit" {
+    assert fit("short", 200.0, 11.0) == "short"
+    assert fit("01234", 33.0, 11.0) == "01234"
+    assert fit("012345", 33.0, 11.0) == "0123…"
+    assert fit("abc", 0.0, 11.0) == "…"
+}
+
+test "options are read and mistakes are refused" {
+    let o = parse_options(["--theme", "cyan", "--boot", "off", "--shot-ms", "50"])?
+    assert o.theme == .Some("cyan") && o.boot is .Some(.Off) && o.shot_ms == 50 && !o.resume
+    assert parse_options(["--resume", "--theme", "mono"])?.resume
+    for bad in [["--theme", "beige"], ["--boot", "loud"], ["--shot-ms", "x"], ["--nope", "1"]] {
+        let refused = try { let _ = parse_options(bad)?; false } catch { BadOption { .. } => true }
+        assert refused
+    }
+}
+
+test "rates need two readings and ignore restarts" {
+    let a = exon.telemetry.Traffic { inbound: 1_000, outbound: 0 }
+    let b = exon.telemetry.Traffic { inbound: 3_000, outbound: 500 }
+    assert rate(.Some(a), .Some(b), 2_000_000_000) == .Some(exon.telemetry.Traffic { inbound: 1_000, outbound: 250 })
+    assert rate(.None, .Some(b), 1) is .None
+    assert rate(.Some(b), .Some(a), 1_000_000_000) is .None
+    assert rate(.Some(a), .Some(b), 0) is .None
+}
+
+test "the sampler wakes just after each second" {
+    assert until_next_second(5_000_000_000) == 1_005_000_000
+    assert until_next_second(5_250_000_000) == 755_000_000
+    assert until_next_second(-250_000_000) == 255_000_000
+}
+
+priv fn pane(id: u64, cwd: str) -> Pane {
+    Pane { id, title: "t$id", cwd: cwd.clone(), running: true, shell_since: .None, state: ui.terminal.PaneState.new(24, 80, .Dark) }
+}
+
+/// Tabs with one pane each, numbered from 1.
+priv fn sample_frame(w: f32, tabs: u64) -> Frame {
+    let list: Vec<Tab> = []
+    let panes: Vec<Pane> = []
+    for i in 1..=tabs {
+        list.push(Tab { id: 100 + i, tree: exon.layout.Tree.new(i) })
+        panes.push(pane(i, "/work/$i"))
+    }
+    Frame {
+        w, h: 800.0, focused: true, palette: exon.theme.Palette.default(), clock: "", date: "", vitals: Vitals.empty()
+        panes: move panes, tabs: move list, active: 0, home: "/home/me", keywords: [], panels: true, popped: []
+        settings: exon.settings.Settings.usual(), problem: "", hint: "", commands: .None
+        boot: exon.boot.Boot.start(.Off, 0, 0).frame(0)
+    }
+}
+
+/// Pane 1 on the left, 2 above 3 on the right.
+priv fn split_frame() -> Frame {
+    let f = sample_frame(1360.0, 1)
+    f.panes.push(pane(2, "/work/2"))
+    f.panes.push(pane(3, "/work/3"))
+    assert f.tabs[0].tree.split(1, .Across, 2)
+    assert f.tabs[0].tree.split(2, .Down, 3)
+    f
+}
+
+test "side panels step aside in a narrow window" {
+    let wide = sample_frame(1360.0, 1)
+    let narrow = sample_frame(700.0, 1)
+    assert wide.shows_panels() && !narrow.shows_panels()
+    assert narrow.slots().is_empty() && wide.slots().len() == 7
+    assert narrow.workspace().w > 660.0
+    assert wide.workspace().w > 800.0
+}
+
+test "a tiny window still leaves a terminal" {
+    let r = inside(sample_frame(10.0, 1).workspace())
+    assert r.w >= 40.0 && r.h >= 40.0
+}
+
+test "docked panels stay inside the window and never overlap" {
+    for h in [300.0f32, 420.0, 600.0, 800.0, 1400.0] {
+        let f = sample_frame(1360.0, 1)
+        f.h = h
+        let slots = f.slots()
+        for i in 0..slots.len() {
+            let r = slots[i].rect
+            assert r.y + r.h <= h - STATUS
+            if i > 0 && slots[i - 1].rect.x == r.x { assert r.y >= slots[i - 1].rect.y + slots[i - 1].rect.h }
+        }
+    }
+}
+
+test "popping out every panel of a dock gives the terminal its space" {
+    let f = sample_frame(1360.0, 1)
+    let before = f.workspace().w
+    f.popped.push(.Network)
+    assert f.workspace().w == before && f.slots().len() == 6
+    f.popped.push(.Keywords)
+    assert f.workspace().w == before + RIGHT + GAP
+}
+
+test "clicks find tabs, panes, dividers and buttons" {
+    let f = split_frame()
+    let r = f.workspace()
+    assert f.spot_at(r.x + 5.0, r.y - 10.0) == .Tab { index: 0 }
+    assert f.spot_at(r.x + 10.0, r.y + 10.0) == .Terminal { id: 1 }
+    assert f.spot_at(r.x + r.w - 10.0, r.y + 10.0) == .Terminal { id: 2 }
+    assert f.spot_at(r.x + r.w - 10.0, r.y + r.h - 10.0) == .Terminal { id: 3 }
+    let d = f.placement().dividers[0]
+    assert f.spot_at(d.rect.x + 2.0, d.rect.y + 5.0) == .Divider { divider: d }
+    let b = pop_button(f.slots()[0].rect)
+    assert f.spot_at(b.x + 5.0, b.y + 5.0) == .PopOut { panel: .System }
+    assert f.spot_at(1.0, 1.0) == .Nothing
+}
+
+test "clicks find the right tab" {
+    let f = sample_frame(1360.0, 2)
+    let r = f.workspace()
+    assert f.tab_at(r.x + 5.0, r.y - 10.0) == .Some(0)
+    assert f.tab_at(r.x + 195.0, r.y - 10.0) == .Some(1)
+    assert f.tab_at(r.x + 500.0, r.y - 10.0) is .None
+    assert f.tab_at(r.x - 5.0, r.y - 10.0) is .None
+}
+
+test "a split tab says how many panes it has" {
+    assert split_frame().tab_label(0) == "1 [3] t3"
+    assert sample_frame(1360.0, 1).tab_label(0) == "1 t1"
+}
+
+test "a session comes back as it was" {
+    let f = split_frame()
+    f.tabs[0].tree.focus(2)
+    // A terminal in a window of its own.
+    f.panes.push(pane(9, "/work/9"))
+    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [] }
+    assert s == f.session() && s.tabs.len() == 2
+    let tree = s.tabs[0].tree(50) ?? exon.layout.Tree.new(0)
+    assert tree.panes() == [50, 51, 52] && tree.focused == 51
+    assert tree.neighbour(.Down) == .Some(52) && tree.neighbour(.Left) == .Some(50)
+    assert [n.cwd.clone() for n in s.tabs[0].nodes if n.kind == "pane"] == ["/work/1", "/work/2", "/work/3"]
+    assert s.tabs[1].nodes[0].cwd == "/work/9"
+}
+
+test "a damaged session is not used" {
+    assert read_session("") is .None
+    assert read_session("{\"version\":1}") is .None
+    assert read_session("{\"version\":2,\"active\":0,\"tabs\":[]}") is .None
+    let node = SavedNode { kind: "across", share: 0.5, cwd: "" }
+    assert SavedTab { focused: 0, nodes: [node.clone()] }.tree(1) is .None
+    assert SavedTab { focused: 0, nodes: [SavedNode { kind: "circle", ..node }] }.tree(1) is .None
+    assert SavedTab { focused: 0, nodes: [] }.tree(1) is .None
+}
+
+test "a problem in the settings is one line" {
+    assert problem_line([]) == ""
+    assert problem_line(["text.size: use a number"]) == "settings.toml: text.size: use a number"
+    assert problem_line(["a", "b", "c"]) == "settings.toml: a  (and 2 more)"
+}
+
+test "host keys become the keys people name" {
+    assert key_from(ui.engine.HOST_KEY_PAGE_UP) == .Some(.Special { key: .PageUp })
+    assert key_from(ui.engine.HOST_KEY_F12) == .Some(.Function { n: 12 })
+    assert key_from(84) == key_from(116) && key_from(43) == .Some(.Char { c: 43 })
+    assert key_from(ui.engine.HOST_KEY_ESCAPE) is .None && key_from(0) is .None
+}
+
+/// The palette with `query` typed and the first match selected.
+priv fn palette(f: Frame, query: str) -> Commands {
+    let c = Commands.open(f, f.settings)
+    c.picker.write(query)
+    c.preview(f.settings)
+    c
+}
+
+test "the palette finds things by a few letters" {
+    let f = sample_frame(1360.0, 1)
+    f.keywords = ["scouter", "byakugan <target>"]
+    for (query, want) in [("split r", "Split right"), ("cyan", "Theme: cyan"), ("byak", "Keyword: byakugan <target>"), ("text size", "Text size"), ("hide cpu", "Panel CPU: hide")] {
+        let c = palette(f, query)
+        assert choice_title(c.chosen() ?? .PutBack { panel: .Disk }) == want
+    }
+    assert palette(f, "qqqqq").chosen() is .None
+}
+
+test "a theme shows while selected and goes away again" {
+    let f = sample_frame(1360.0, 1)
+    f.settings.colors.accent = .Some(exon.theme.Rgb.hex(0x123456))
+    let c = palette(f, "theme cyan")
+    assert c.draft.colors.theme == "cyan" && c.draft.colors.accent is .None
+    c.picker.clear()
+    c.preview(f.settings)
+    assert c.draft == f.settings
+}
+
+test "a dial moves in steps, stops at its ends, and comes back exactly" {
+    let f = sample_frame(1360.0, 1)
+    let c = palette(f, "text size")
+    c.turn(true)
+    assert c.draft.font_size == 13.0 && c.note(.Turn { dial: .TextSize }, f.settings) == "13"
+    c.turn(false)
+    assert c.draft == f.settings
+    for _i in 0..100u64 { c.turn(false) }
+    assert c.draft.font_size == exon.settings.MIN_FONT
+    let b = palette(f, "brightness")
+    for _i in 0..3u64 { b.turn(true) }
+    assert b.note(.Turn { dial: .Brightness }, f.settings) == "+6%"
+    for _i in 0..3u64 { b.turn(false) }
+    assert b.note(.Turn { dial: .Brightness }, f.settings) == "0%"
+    // On another line, Left and Right do nothing.
+    let other = palette(f, "split right")
+    other.turn(true)
+    assert other.draft == f.settings
+}
+
+test "the palette offers what makes sense for each panel" {
+    let f = sample_frame(1360.0, 1)
+    f.settings.docks = f.settings.docks.without(.Disk)
+    f.popped.push(.Network)
+    let c = Commands.open(f, f.settings)
+    assert c.choices.contains(.Show { panel: .Disk }) && !c.choices.contains(.Hide { panel: .Disk })
+    assert c.choices.contains(.PutBack { panel: .Network }) && !c.choices.contains(.PopOut { panel: .Network })
+    assert c.choices.contains(.Move { panel: .Processor, left: false }) && c.choices.contains(.Move { panel: .Keywords, left: true })
+}
+
+test "the palette keeps its place when its lines change" {
+    let f = sample_frame(1360.0, 1)
+    let c = palette(f, "panel disk")
+    let before = c.choices.len()
+    f.settings.docks = f.settings.docks.without(.Disk)
+    c.refresh(f, f.settings)
+    assert c.picker.query == "panel disk" && c.choices.len() == before - 1 && !c.picker.shown.is_empty()
+}
+
+test "a click finds the palette's line, also after scrolling" {
+    let f = sample_frame(1360.0, 1)
+    let c = Commands.open(f, f.settings)
+    let r = f.palette_rect(c)
+    let top = r.y + PALETTE_HEAD
+    assert f.palette_line_at(c, r.x + 5.0, top + 1.0) == .Some(0)
+    assert f.palette_line_at(c, r.x + 5.0, top + PALETTE_ROW * 2.0 + 1.0) == .Some(2)
+    assert f.palette_line_at(c, r.x + 5.0, r.y + 5.0) is .None && f.palette_line_at(c, r.x - 5.0, top + 1.0) is .None
+    assert f.palette_line_at(c, r.x + 5.0, r.y + r.h - 5.0) is .None
+    c.picker.step(false, 1)
+    assert f.palette_line_at(c, r.x + 5.0, top + 1.0) == .Some(c.picker.shown.len() - f.palette_rows(c))
+}
+
+test "the palette fits a small window" {
+    for h in [300.0f32, 500.0, 820.0, 1400.0] {
+        let f = sample_frame(500.0, 1)
+        f.h = h
+        let all = Commands.open(f, f.settings)
+        let r = f.palette_rect(all)
+        assert f.palette_rect(palette(f, "text size")).h < r.h && f.palette_rect(palette(f, "qqqqq")).h > PALETTE_HEAD + PALETTE_FOOT
+        assert r.x >= 0.0 && r.x + r.w <= 500.0 && r.y + r.h <= h
+    }
+}
+
+test "panels go where the settings put them" {
+    let f = sample_frame(1360.0, 1)
+    f.settings.docks = exon.settings.Docks { left: [.Keywords, .Processes], right: [.Processor] }
+    let slots = f.slots()
+    assert [s.panel for s in slots] == [exon.settings.Panel.Keywords, .Processes, .Processor]
+    // Two lists share the dock evenly.
+    assert std.f32.abs(slots[0].rect.h - slots[1].rect.h) < 1.0 && slots[2].rect.x > slots[0].rect.x
+    f.settings.docks = exon.settings.Docks { left: [], right: [.Processor] }
+    assert f.workspace().x == GAP
+}

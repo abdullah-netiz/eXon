@@ -1,0 +1,297 @@
+/// Carries out EXON's own actions, whether they came from a key or from the palette.
+namespace exon.window
+
+/// The combination that a key event stands for, if it can be one.
+priv fn chord_from(ev: ui.engine.HostEvent) -> Option<exon.commands.Chord> {
+    let mods = ui.terminal.mods_from_host_for(ev.mods, .Other)
+    if mods.super_key { return .None }
+    // Alt with a letter arrives as text, everything else as a key.
+    let code = if ev.kind == ui.engine.EV_KEY { ev.a } else if ev.kind == ui.engine.EV_TEXT && mods.alt { ev.b } else { return .None }
+    let .Some(key) = key_from(code) else { return .None }
+    .Some(exon.commands.Chord.pressed(exon.commands.Held { ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift }, key))
+}
+
+pub fn key_from(code: i32) -> Option<exon.commands.Key> {
+    if code >= ui.engine.HOST_KEY_F1 && code <= ui.engine.HOST_KEY_F12 { return .Some(.Function { n: (code - ui.engine.HOST_KEY_F1 + 1).to_u32() }) }
+    let special: Option<exon.commands.Named> = match code {
+        ui.engine.HOST_KEY_LEFT => .Some(.Left)
+        ui.engine.HOST_KEY_RIGHT => .Some(.Right)
+        ui.engine.HOST_KEY_UP => .Some(.Up)
+        ui.engine.HOST_KEY_DOWN => .Some(.Down)
+        ui.engine.HOST_KEY_HOME => .Some(.Home)
+        ui.engine.HOST_KEY_END => .Some(.End)
+        ui.engine.HOST_KEY_PAGE_UP => .Some(.PageUp)
+        ui.engine.HOST_KEY_PAGE_DOWN => .Some(.PageDown)
+        ui.engine.HOST_KEY_INSERT => .Some(.Insert)
+        ui.engine.HOST_KEY_DELETE => .Some(.Delete)
+        ui.engine.HOST_KEY_TAB => .Some(.Tab)
+        ui.engine.HOST_KEY_ENTER => .Some(.Enter)
+        ui.engine.HOST_KEY_SPACE => .Some(.Space)
+        ui.engine.HOST_KEY_BACKSPACE => .Some(.Backspace)
+        _ => .None
+    }
+    if special is .Some(key) { return .Some(.Special { key }) }
+    // Escape has no name here: it always closes or cancels.
+    if code <= 32 || (code >= 0xE000 && code <= 0xF8FF) { return .None }
+    let c = code.to_u32()
+    .Some(.Char { c: if c >= 'A' && c <= 'Z' { c + 32 } else { c } })
+}
+
+/// Does what an action says, for the window it was asked in. False when it doesn't apply there, so
+/// that the key can go to the program instead.
+priv fn perform(mut app: App, shells: view Shells, w: u64, action: exon.commands.Action, now: u64) -> bool
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+{
+    let pane: Option<u64> = match app.windows[w].look.shows {
+        .Main => app.frame.current()
+        .Pane(id) => .Some(id)
+        .Panel(_) => .None
+    }
+    let t = app.frame.active
+    let n = std.num.max(app.frame.tabs.len(), 1)
+    match action {
+        .Commands => {
+            if w != 0 { return false }
+            if app.frame.commands is .Some(_) { close_commands(mut app, shells, now) } else { open_commands(mut app) }
+        }
+        .NewTab => { let _ = new_tab(mut app, shells, folder_of(app, pane), now) }
+        .NextTab => select_tab(mut app, shells, (t + 1) % n, now)
+        .PreviousTab => select_tab(mut app, shells, (t + n - 1) % n, now)
+        .Panels => {
+            app.frame.panels = !app.frame.panels
+            sync_layout(mut app, shells, now)
+        }
+        .SplitRight => if w == 0 { split_pane(mut app, shells, .Across, now) }
+        .SplitDown => if w == 0 { split_pane(mut app, shells, .Down, now) }
+        .Zoom => if w == 0 && t < app.frame.tabs.len() {
+            app.frame.tabs[t].tree.toggle_zoom()
+            sync_layout(mut app, shells, now)
+        }
+        .FocusLeft => return w == 0 && focus_side(mut app, shells, .Left, now)
+        .FocusRight => return w == 0 && focus_side(mut app, shells, .Right, now)
+        .FocusUp => return w == 0 && focus_side(mut app, shells, .Up, now)
+        .FocusDown => return w == 0 && focus_side(mut app, shells, .Down, now)
+        .PopOut => if w != 0 { put_back(mut app, shells, w, now) } else if pane is .Some(id) { pop_pane(mut app, shells, id, now) }
+        .ClosePane => if pane is .Some(id) { close_pane(mut app, shells, id, now) } else { put_back(mut app, shells, w, now) }
+        .Copy => tell_terminal(mut app, shells, pane, .Copy, now)
+        .Paste => tell_terminal(mut app, shells, pane, .Paste(""), now)
+        .Find => tell_terminal(mut app, shells, pane, .OpenFind, now)
+        .PreviousPrompt => tell_terminal(mut app, shells, pane, .JumpPrompt(-1), now)
+        .NextPrompt => tell_terminal(mut app, shells, pane, .JumpPrompt(1), now)
+        .BiggerText => resize_text(mut app, shells, app.frame.settings.font_size + 1.0, now)
+        .SmallerText => resize_text(mut app, shells, app.frame.settings.font_size - 1.0, now)
+        .NormalText => resize_text(mut app, shells, exon.settings.USUAL_FONT, now)
+        .EditSettings => edit_in_tab(mut app, shells, "settings", now)
+        .EditKeywords => edit_in_tab(mut app, shells, "key", now)
+        .Quit => app.quitting = true
+    }
+    true
+}
+
+priv fn folder_of(app: App, pane: Option<u64>) -> str {
+    let .Some(id) = pane else { return "" }
+    if app.frame.pane_index(id) is .Some(i) { app.frame.panes[i].cwd.clone() } else { "" }
+}
+
+priv fn focus_side(mut app: App, shells: view Shells, side: exon.layout.Side, now: u64) -> bool needs { ui.WindowHost } {
+    if app.frame.active >= app.frame.tabs.len() { return false }
+    let .Some(next) = app.frame.tabs[app.frame.active].tree.neighbour(side) else { return false }
+    focus_pane(mut app, shells, next, now)
+    true
+}
+
+priv fn tell_terminal(mut app: App, shells: view Shells, pane: Option<u64>, input: ui.terminal.PaneInput, now: u64) needs { ui.WindowHost } {
+    let .Some(id) = pane else { return }
+    let .Some(i) = app.frame.pane_index(id) else { return }
+    let actions: Vec<ui.terminal.PaneAction> = []
+    app.frame.panes[i].state.handle_input(input, now, mut actions)
+    dispatch(mut app, shells, id, move actions, now, true)
+}
+
+priv fn resize_text(mut app: App, shells: view Shells, size: f32, now: u64) needs { ui.WindowHost, std.sys.Fs } {
+    change_settings(mut app, shells, .FontSize { size: std.f32.clamp(size, exon.settings.MIN_FONT, exon.settings.MAX_FONT) }, now)
+}
+
+/// Opens `exon settings edit` or `exon key edit` in a tab, which closes when the editor does.
+priv fn edit_in_tab(mut app: App, shells: view Shells, what: str, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+{
+    // `exon` is installed next to this program.
+    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
+    let beside = std.path.join(here, "exon")
+    let program = if std.sys.Fs.exists(beside) ?? false { beside } else { "exon" }
+    let id = app.next_id
+    if !start_pane(mut app, shells, id, "", inside(app.frame.workspace()), [program, what.clone(), "edit"]) { return }
+    add_tab(mut app, exon.layout.Tree.new(id))
+    sync_layout(mut app, shells, now)
+}
+
+// The palette
+
+priv fn open_commands(mut app: App) {
+    app.frame.commands = .Some(Commands.open(app.frame, app.frame.settings))
+    mark_main(mut app)
+}
+
+priv fn close_commands(mut app: App, shells: view Shells, now: u64) needs { ui.WindowHost } {
+    app.frame.commands = .None
+    let kept = app.frame.settings.clone()
+    wear(mut app, shells, kept, now)
+    mark_main(mut app)
+}
+
+/// Takes every key and click while the palette is open.
+priv fn commands_input(mut app: App, shells: view Shells, ev: ui.engine.HostEvent, text: str, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+{
+    let .Some(open) = app.frame.commands else { return }
+    let c = open.clone()
+    let kind = ev.kind
+    let mods = ui.terminal.mods_from_host_for(ev.mods, .Other)
+    if c.rebinding is .Some(action) {
+        if kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT { rebind(mut app, shells, move c, action, ev, now) }
+        return
+    }
+    let moved = true
+    if kind == ui.engine.EV_KEY {
+        if chord_from(ev) is .Some(chord) && app.frame.settings.keys.find(chord) == .Some(.Commands) || ev.a == ui.engine.HOST_KEY_ESCAPE {
+            close_commands(mut app, shells, now)
+            return
+        }
+        let page = app.frame.palette_rows(c)
+        match ev.a {
+            ui.engine.HOST_KEY_ENTER => {
+                if c.chosen() is .Some(choice) { choose(mut app, shells, c.draft, choice, now) }
+                return
+            }
+            ui.engine.HOST_KEY_TAB => {
+                if c.chosen() is .Some(.Run(action)) { c.rebinding = .Some(action) }
+            }
+            ui.engine.HOST_KEY_LEFT | ui.engine.HOST_KEY_RIGHT => {
+                c.turn(ev.a == ui.engine.HOST_KEY_RIGHT)
+                moved = false
+            }
+            ui.engine.HOST_KEY_UP => c.picker.step(false, 1)
+            ui.engine.HOST_KEY_DOWN => c.picker.step(true, 1)
+            ui.engine.HOST_KEY_PAGE_UP => c.picker.step(false, page)
+            ui.engine.HOST_KEY_PAGE_DOWN => c.picker.step(true, page)
+            ui.engine.HOST_KEY_BACKSPACE => if mods.ctrl { c.picker.clear() } else { c.picker.erase() }
+            ui.engine.HOST_KEY_SPACE => c.picker.write(" ")
+            _ => return
+        }
+    } else if kind == ui.engine.EV_TEXT && !mods.alt && ev.b >= 32 {
+        c.picker.write(std.text.from_scalar(ev.b.to_u32()))
+    } else if kind == ui.engine.EV_COMMIT {
+        c.picker.write(plain_line(text))
+    } else if kind == ui.engine.EV_SCROLL {
+        if ev.b == 0 { return }
+        c.picker.step(ev.b < 0, 1)
+    } else if kind == ui.engine.EV_DOWN {
+        let x = app.windows[0].x
+        let y = app.windows[0].y
+        if app.frame.palette_line_at(c, x, y) is .Some(at) {
+            c.picker.selected = at
+            c.preview(app.frame.settings)
+            if c.chosen() is .Some(choice) && !(choice is .Turn(_)) {
+                choose(mut app, shells, c.draft, choice, now)
+                return
+            }
+        } else if !holds(app.frame.palette_rect(c), x, y) {
+            close_commands(mut app, shells, now)
+            return
+        }
+    } else {
+        return
+    }
+    c.message = ""
+    if moved { c.preview(app.frame.settings) }
+    let draft = c.draft.clone()
+    app.frame.commands = .Some(c)
+    wear(mut app, shells, draft, now)
+    mark_main(mut app)
+}
+
+/// Takes one key press as the new key of `action`.
+priv fn rebind(mut app: App, shells: view Shells, move c: Commands, action: exon.commands.Action, ev: ui.engine.HostEvent, now: u64)
+    needs { ui.WindowHost, std.sys.Fs }
+{
+    let mods = ui.terminal.mods_from_host_for(ev.mods, .Other)
+    let chosen: Option<exon.commands.Chord> = .None
+    let done = ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE
+    let clear = ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_BACKSPACE && !mods.ctrl && !mods.alt
+    c.message = ""
+    if !done && !clear {
+        let .Some(chord) = chord_from(ev) else {
+            c.message = "Add Ctrl or Alt, or it could no longer be typed"
+            app.frame.commands = .Some(c)
+            mark_main(mut app)
+            return
+        }
+        chosen = .Some(chord)
+        if chord.problem() is .Some(why) {
+            c.message = "${chord.label()}: $why"
+        } else if app.frame.settings.keys.find(chord) is .Some(other) && other != action {
+            c.message = "${chord.label()} already does: ${other.title()}"
+        }
+    }
+    if c.message.is_empty() { c.rebinding = .None }
+    let accepted = c.message.is_empty() && !done
+    app.frame.commands = .Some(c)
+    mark_main(mut app)
+    if accepted { change_settings(mut app, shells, .Key { action, chord: chosen }, now) }
+}
+
+/// Carries out the chosen line.
+priv fn choose(mut app: App, shells: view Shells, draft: exon.settings.Settings, choice: Choice, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+{
+    let docks = app.frame.settings.docks.clone()
+    match choice {
+        // Arranging panels usually takes a few steps, so these leave the palette open.
+        .Hide(panel) => change_settings(mut app, shells, .Docks { docks: docks.without(panel) }, now)
+        .Show(panel) => change_settings(mut app, shells, .Docks { docks: docks.with(panel, exon.settings.Docks.usual().left.contains(panel)) }, now)
+        .Move { panel, left } => change_settings(mut app, shells, .Docks { docks: docks.with(panel, left) }, now)
+        .Run(action) => {
+            close_commands(mut app, shells, now)
+            let _ = perform(mut app, shells, 0, action, now)
+        }
+        .Theme(name) => {
+            app.theme_for_now = .None
+            app.frame.commands = .None
+            change_settings(mut app, shells, .Theme { name: name.clone() }, now)
+            settle(mut app, shells, now)
+        }
+        .Turn(dial) => {
+            app.frame.commands = .None
+            change_settings(mut app, shells, if dial is .TextSize { .FontSize { size: draft.font_size } } else { .Tuning { tuning: draft.colors.tuning } }, now)
+            settle(mut app, shells, now)
+        }
+        .PopOut(panel) => {
+            close_commands(mut app, shells, now)
+            pop_panel(mut app, shells, panel, now)
+        }
+        .PutBack(panel) => {
+            close_commands(mut app, shells, now)
+            for w in 1..app.windows.len() {
+                if app.windows[w].look.shows is .Panel(shown) && shown == panel {
+                    put_back(mut app, shells, w, now)
+                    break
+                }
+            }
+        }
+        .Keyword(usage) => {
+            close_commands(mut app, shells, now)
+            let .Some(id) = app.frame.current() else { return }
+            let name = usage.split(" ")[0].clone()
+            // One that needs nothing more is run; otherwise the person types the rest.
+            send(shells, id, std.bytes.Bytes.from_vec(std.bytes.of_str(if name == usage { "$name\r" } else { "$name " })))
+        }
+    }
+}
+
+/// Goes back to the kept settings if they could not be changed.
+priv fn settle(mut app: App, shells: view Shells, now: u64) needs { ui.WindowHost } {
+    let kept = app.frame.settings.clone()
+    wear(mut app, shells, kept, now)
+    mark_main(mut app)
+}
