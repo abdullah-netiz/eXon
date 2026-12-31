@@ -1,0 +1,127 @@
+/// Runs a keyword's steps in the current terminal.
+namespace exon.cli
+
+/// Keywords may call keywords; this stops two that call each other.
+priv const MAX_DEPTH: u64 = 8
+priv const INTERRUPTED: u8 = 130
+
+/// Runs before each step. `$1` is the launcher folder and `$2` the depth, both passed as
+/// arguments; what is left are the step's own values.
+priv const PRELUDE: str = "export PATH=\"$$PATH:$$1\" EXON_DEPTH=\"$$2\"; shift 2\n"
+
+pub fn run_keyword(k: exon.keywords.Keyword, words: [str], bin: str, assume_yes: bool) -> u8
+    needs { std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Clock } fails { Refusal, std.sys.IoError }
+{
+    let values = try { exon.keywords.bind(k.params, words)? } catch {
+        exon.keywords.TemplateError { message } => fail Refusal { message: "$message\nusage: ${k.usage()}" }
+    }
+    // An unreadable depth counts as too deep, so a damaged variable can't hide a loop.
+    let depth = try { std.num.parse_u64(std.sys.Env.var("EXON_DEPTH") ?? "0")? } catch {
+        std.Malformed { .. } => MAX_DEPTH
+        std.Overflow { .. } => MAX_DEPTH
+    }
+    if depth >= MAX_DEPTH { fail Refusal { message: "`${k.name}` is part of a loop: keywords are calling each other" } }
+    let paint = Paint { on: std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR") is .None }
+    if k.rules.confirm && !assume_yes && !confirmed(k, values, paint)? { return INTERRUPTED }
+
+    let watcher = std.sys.Signals.open([.Int])?
+    let outcome: Result<u8, std.sys.IoError> = try { .Ok(run_steps(k, values, bin, depth, paint, watcher)?) } catch { e => .Err(e) }
+    std.sys.Signals.close(move watcher)?
+    outcome?
+}
+
+priv fn run_steps(k: exon.keywords.Keyword, values: Vec<str>, bin: str, depth: u64, paint: Paint, watcher: view std.sys.SignalWatcher) -> u8
+    needs { std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError }
+{
+    let result: u8 = 0
+    let total = k.steps.len()
+    for i in 0..total {
+        let step = k.steps[i]
+        std.sys.Stdio.write_out(paint.accent("▸ [${i + 1}/$total] ${step.text}\n"))?
+        let started = std.sys.Clock.now()
+        let cmd = std.sys.command("bash")
+        cmd.args = ["-c", std.text.concat(PRELUDE, step.script), "exon", bin.clone(), "${depth + 1}"]
+        for v in values { cmd.args.push(v.clone()) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true
+        })?
+        let exit = child.wait()?
+        let code: u8 = match exit {
+            .Code { code } => code
+            .Signal { number } => 128 + std.num.min(number, 127)
+            .Unknown => 1
+        }
+        let interrupted = false
+        while std.sys.Signals.try_recv(watcher)? is .Some(_) { interrupted = true }
+        let took = elapsed(std.sys.Clock.now() - started)
+        if code == 0 {
+            std.sys.Stdio.write_out(paint.faint("  done in $took\n"))?
+            continue
+        }
+        // A pager that handles Ctrl+C itself exits cleanly and never gets here.
+        if interrupted {
+            std.sys.Stdio.write_out(paint.faint("  stopped\n"))?
+            return INTERRUPTED
+        }
+        result = code
+        let hint = if code == 127 { " (a program it needs is not installed)" } else { "" }
+        std.sys.Stdio.write_out(paint.danger("  failed with status $code after $took$hint\n"))?
+        if !k.rules.keep_going { return result }
+    }
+    result
+}
+
+priv fn confirmed(k: exon.keywords.Keyword, values: Vec<str>, paint: Paint) -> bool needs { std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) {
+        fail Refusal { message: "`${k.name}` asks before running, and there is no one to ask here. Use `exon run --yes ${k.name}`." }
+    }
+    let out = paint.accent("${k.name}")
+    for i in 0..values.len() { out.push("  ${k.params[i].name}=${values[i]}") }
+    out.push("\n")
+    for step in k.steps { out.push("  ${step.text}\n") }
+    out.push("Run this? [y/N] ")
+    std.sys.Stdio.write_out(out)?
+    let input = Input.new()
+    let answer = input.line()? ?? ""
+    answer == "y" || answer == "Y" || answer == "yes"
+}
+
+/// Colors by role, using the pane's own palette so they follow the EXON theme.
+@derive(Copy)
+pub struct Paint { pub on: bool }
+
+pub fn Paint.accent(p: Paint, s: str) -> str { p.wrap("1;33", s) }
+pub fn Paint.faint(p: Paint, s: str) -> str { p.wrap("90", s) }
+pub fn Paint.danger(p: Paint, s: str) -> str { p.wrap("31", s) }
+priv fn Paint.wrap(p: Paint, code: str, s: str) -> str { if p.on { "\x1b[${code}m$s\x1b[0m" } else { s.clone() } }
+
+/// `850ms`, `4.2s` or `3m 07s`.
+pub fn elapsed(ns: u64) -> str {
+    let ms = ns / 1_000_000
+    if ms < 1_000 { return "${ms}ms" }
+    if ms < 60_000 { return "${ms / 1_000}.${ms % 1_000 / 100}s" }
+    let s = ms / 1_000 % 60
+    "${ms / 60_000}m ${if s < 10 { "0" } else { "" }}${s}s"
+}
+
+/// Reads standard input a line at a time.
+pub struct Input { priv pending: std.bytes.Bytes }
+
+pub fn Input.new() -> Input { Input { pending: std.bytes.Bytes.new() } }
+
+/// The next line without its newline, or `.None` at the end of input.
+pub fn Input.line(mut i: Input) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    while true {
+        let at: u64 = 0
+        while at < i.pending.len() && i.pending.view_of()[at] != '\n' { at += 1 }
+        let ended = at < i.pending.len()
+        if !ended && std.sys.Stdio.read_in(mut i.pending)? > 0 { continue }
+        if !ended && i.pending.is_empty() { return .None }
+        let line = std.text.from_utf8_lossy(i.pending.view_of()[0..at])
+        let rest = std.bytes.Bytes.new()
+        if ended { rest.push_bytes(i.pending.view_of()[at + 1..i.pending.len()]) }
+        i.pending = move rest
+        return .Some(line)
+    }
+    .None
+}

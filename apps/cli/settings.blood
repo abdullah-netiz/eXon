@@ -1,0 +1,52 @@
+/// The settings file from the command line. A running EXON takes on changes by itself.
+namespace exon.cli
+
+pub fn settings(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let verb = if args.len() > 0 { args[0].clone() } else { "edit" }
+    if args.len() > 1 { fail Refusal { message: "`settings` takes one word: edit, check or path" } }
+    let path = locate()?.settings
+    match verb {
+        "edit" => {
+            if !std.sys.Fs.exists(path)? {
+                std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+                std.sys.Fs.write_atomic(path, std.bytes.of_str(exon.settings.template()).view_of())?
+            }
+            open_editor(path)?
+            check_settings(path)?
+        }
+        "check" => check_settings(path)?
+        "path" => {
+            say(path)?
+            0
+        }
+        _ => fail Refusal { message: "unknown command `settings $verb`. Use edit, check or path." }
+    }
+}
+
+priv fn check_settings(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) { fail Refusal { message: "can't read $path: ${describe(kind)}" } }
+            say("There is no settings file yet, so everything is as usual. `exon settings` makes one.")?
+            return 0
+        }
+        std.Malformed { .. } => fail Refusal { message: "$path is not UTF-8 text" }
+    }
+    let problems = exon.settings.read(text).problems
+    for p in problems { std.sys.Stdio.eprintln("exon: $p") }
+    if !problems.is_empty() { return 1 }
+    say("Settings are fine.")?
+    0
+}
+
+/// Runs the person's editor on a file and waits for it.
+pub fn open_editor(path: str) needs { std.sys.Env, std.sys.Process } fails { Refusal, std.sys.IoError } {
+    let editor = std.sys.Env.var_non_empty("VISUAL") ?? std.sys.Env.var_non_empty("EDITOR") ?? "nano"
+    let cmd = std.sys.command("bash")
+    // EDITOR may hold options, such as `code --wait`, so the shell splits it; the path stays whole.
+    cmd.args = ["-c", "$editor \"$$1\"", "exon", path.clone()]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true
+    })?
+    if !(child.wait()? is .Code(0)) { fail Refusal { message: "the editor `$editor` did not finish normally" } }
+}

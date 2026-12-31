@@ -1,0 +1,35 @@
+/// Opening EXON at login. The desktop's service manager does the work, so EXON needs no program of
+/// its own in the background, and `systemctl --user status exon` shows what happened.
+namespace exon.cli
+
+priv const UNIT: str = "exon.service"
+
+pub fn autostart(args: [str]) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let verb = if args.len() > 0 { args[0].clone() } else { "status" }
+    if args.len() > 1 { fail Refusal { message: "`autostart` takes one word: on, off or status" } }
+    match verb {
+        "on" => {
+            let _ = service(["daemon-reload"])?
+            if !service(["enable", "--quiet", UNIT])? { fail Refusal { message: "could not turn it on. Is EXON installed? Run tools/install.sh first." } }
+            say("EXON will open when you log in, with your tabs and folders. To stop that: exon autostart off")?
+        }
+        "off" => {
+            if !service(["disable", "--quiet", UNIT])? { fail Refusal { message: "could not turn it off" } }
+            say("EXON will no longer open by itself. This window stays open.")?
+        }
+        "status" => say(if service(["is-enabled", "--quiet", UNIT])? { "on: EXON opens when you log in" } else { "off: EXON opens only when you start it" })?
+        _ => fail Refusal { message: "unknown command `autostart $verb`. Use on, off or status." }
+    }
+    0
+}
+
+/// True when the service manager agreed. What it printed goes to the person as is.
+priv fn service(args: [str]) -> bool needs { std.sys.Process } fails { Refusal, std.sys.IoError } {
+    let cmd = std.sys.command("systemctl")
+    cmd.args = ["--user"]
+    for a in args { cmd.args.push(a.clone()) }
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })? } catch {
+        std.sys.IoError { kind, path } => if kind is .NotFound { fail Refusal { message: "this needs systemd, which this system doesn't have" } } else { fail std.sys.IoError { kind, path } }
+    }
+    child.wait()? is .Code(0)
+}

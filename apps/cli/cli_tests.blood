@@ -1,0 +1,54 @@
+namespace exon.cli
+
+priv const PATHS: Paths = Paths { file: "/c/exon/keywords.toml", settings: "/c/exon/settings.toml", bin: "/d/exon/bin" }
+
+test "launchers follow the keyword list and leave other files alone" {
+    provide { std.sys.MemFs } {
+        sync_launchers(PATHS, "/opt/exon", ["one", "two"])?
+        std.sys.write_text("/d/exon/bin/mine", "#!/bin/sh\necho mine\n")?
+        assert std.sys.Fs.read_text("/d/exon/bin/one")? == launcher("/opt/exon", "one")
+        sync_launchers(PATHS, "/opt/exon", ["two", "three"])?
+        assert !std.sys.Fs.exists("/d/exon/bin/one")?
+        assert std.sys.Fs.exists("/d/exon/bin/two")?
+        assert std.sys.Fs.exists("/d/exon/bin/three")?
+        assert std.sys.Fs.exists("/d/exon/bin/mine")?
+    }
+}
+
+test "a launcher follows EXON when it moves" {
+    provide { std.sys.MemFs } {
+        sync_launchers(PATHS, "/old/exon", ["one"])?
+        sync_launchers(PATHS, "/new/exon", ["one"])?
+        assert std.sys.Fs.read_text("/d/exon/bin/one")?.contains("'/new/exon'")
+    }
+}
+
+test "launchers quote awkward paths" {
+    assert shell_quote("/home/o'neil/my exon") == "'/home/o'\\''neil/my exon'"
+}
+
+test "a missing file reads as empty and changes create it" {
+    provide { std.sys.MemFs } {
+        assert read_file(PATHS)? == ""
+        let _ = change_file(PATHS, .Starter)?
+        assert exon.keywords.parse(read_file(PATHS)?).keywords.len() == 15
+    }
+}
+
+test "paths follow XDG and ignore relative values" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/a")
+        assert locate()?.file == "/home/a/.config/exon/keywords.toml"
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/cfg")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "relative")
+        let p = locate()?
+        assert p.file == "/cfg/exon/keywords.toml"
+        assert p.bin == "/home/a/.local/share/exon/bin"
+    }
+}
+
+test "elapsed time reads naturally" {
+    assert elapsed(850_000_000) == "850ms"
+    assert elapsed(4_260_000_000) == "4.2s"
+    assert elapsed(187_000_000_000) == "3m 07s"
+}
