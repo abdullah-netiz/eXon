@@ -1,0 +1,9 @@
+/// `exon.boot`: the startup animation as a pure function of time. Pure: no host access.
+Package {
+    name: "exon.boot"
+    caps: []
+    batches: [
+        Batch { name: "exon.boot", include: ["pkg/boot/*.blood"], exclude: ["pkg/boot/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/boot/*_tests.blood"] }
+    ]
+}

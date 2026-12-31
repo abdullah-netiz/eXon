@@ -1,0 +1,177 @@
+/// The glitch startup sequence. Time goes in and a `Frame` comes out, so the window only draws and
+/// tests need no clock. The shell starts behind it: skipping or disabling it never loses work.
+///
+/// Nothing here flashes the whole screen. Glitches move or swap a few characters at a time, which
+/// keeps the sequence clear of the three-flashes-a-second photosensitivity limit.
+namespace exon.boot
+
+@derive(Copy, Eq, Show)
+pub enum Style {
+    Glitch
+    /// The logo without movement, for people who prefer reduced motion.
+    Still
+    Off
+}
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// Random characters gather where the logo will be.
+    Noise
+    /// Characters lock into place.
+    Resolve
+    /// The logo is complete; a few rows slip sideways.
+    Hold
+    /// The logo fades and the interface shows through.
+    Reveal
+    Done
+}
+
+pub struct Row {
+    pub text: str
+    /// Sideways slip in character cells.
+    pub shift: i32
+}
+
+pub struct Frame {
+    pub phase: Phase
+    pub rows: Vec<Row>
+    /// Opacity of the startup layer: 1 covers the interface and 0 is gone.
+    pub cover: f32
+    /// How many of the host's status lines to show, from 0 to 1.
+    pub status: f32
+}
+
+@derive(Copy)
+pub struct Boot {
+    priv style: Style
+    priv seed: u64
+    priv started_ns: u64
+    priv skipped_ns: Option<u64>
+}
+
+priv const MS: u64 = 1_000_000
+priv const NOISE_END: u64 = 300 * MS
+priv const RESOLVE_END: u64 = 850 * MS
+priv const HOLD_END: u64 = 1_250 * MS
+priv const GLITCH_END: u64 = 1_500 * MS
+priv const REVEAL: u64 = 250 * MS
+priv const STILL_HOLD: u64 = 500 * MS
+/// Glitches change 20 times a second, so the window redraws no more often than that until `Reveal`.
+pub const STEP_NS: u64 = 50 * MS
+
+pub const LOGO_COLS: u64 = 35
+priv const LOGO: [str; 6] = [
+    "███████╗██╗  ██╗ ██████╗ ███╗   ██╗",
+    "██╔════╝╚██╗██╔╝██╔═══██╗████╗  ██║",
+    "█████╗   ╚███╔╝ ██║   ██║██╔██╗ ██║",
+    "██╔══╝   ██╔██╗ ██║   ██║██║╚██╗██║",
+    "███████╗██╔╝ ██╗╚██████╔╝██║ ╚████║",
+    "╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚═╝  ╚═══╝",
+]
+priv const SCRAMBLE: [str; 12] = ["░", "▒", "▓", "╬", "╫", "┼", "#", "%", "/", "0", "1", "="]
+
+pub fn Boot.start(style: Style, seed: u64, now_ns: u64) -> Boot {
+    Boot { style, seed, started_ns: now_ns, skipped_ns: .None }
+}
+
+/// Jumps to the fade. A second key press, or one during the fade, changes nothing.
+pub fn Boot.skip(mut b: Boot, now_ns: u64) {
+    if b.skipped_ns is .None && now_ns < b.reveal_at() { b.skipped_ns = .Some(now_ns) }
+}
+
+pub fn Boot.is_done(b: Boot, now_ns: u64) -> bool {
+    b.style is .Off || now_ns >= b.reveal_at() + REVEAL
+}
+
+pub fn Boot.frame(b: Boot, now_ns: u64) -> Frame {
+    if b.is_done(now_ns) { return Frame { phase: .Done, rows: [], cover: 0.0, status: 1.0 } }
+    let at = if now_ns > b.started_ns { now_ns - b.started_ns } else { 0 }
+    let reveal = b.reveal_at()
+    if now_ns >= reveal {
+        let faded = (now_ns - reveal).to_f32() / REVEAL.to_f32()
+        return Frame { phase: .Reveal, rows: logo(), cover: 1.0 - faded, status: 1.0 }
+    }
+    if b.style is .Still { return Frame { phase: .Hold, rows: logo(), cover: 1.0, status: 1.0 } }
+    let step = at / STEP_NS
+    let status = std.num.min(at.to_f32() / HOLD_END.to_f32(), 1.0)
+    if at < NOISE_END {
+        let density = at.to_f32() / NOISE_END.to_f32()
+        return Frame { phase: .Noise, rows: noise(b.seed, step, density), cover: 1.0, status }
+    }
+    if at < RESOLVE_END {
+        let locked = (at - NOISE_END).to_f32() / (RESOLVE_END - NOISE_END).to_f32()
+        return Frame { phase: .Resolve, rows: resolve(b.seed, step, locked), cover: 1.0, status }
+    }
+    let rows = if at < HOLD_END { logo() } else { torn(b.seed, step) }
+    Frame { phase: .Hold, rows: move rows, cover: 1.0, status }
+}
+
+/// When the fade starts, measured on the caller's clock.
+priv fn Boot.reveal_at(b: Boot) -> u64 {
+    if b.skipped_ns is .Some(t) { return t }
+    b.started_ns + (if b.style is .Still { STILL_HOLD } else { GLITCH_END })
+}
+
+priv fn logo() -> Vec<Row> { [Row { text: line.clone(), shift: 0 } for line in LOGO] }
+
+/// Characters appear at random spots, more of them as `density` rises.
+priv fn noise(seed: u64, step: u64, density: f32) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for r in 0..LOGO.len() {
+        let text = ""
+        for c in 0..LOGO_COLS {
+            if chance(hash(seed, r, c, 1)) < density * 0.6 { text.push(scramble(seed, step, r, c)) } else { text.push(" ") }
+        }
+        rows.push(Row { text, shift: 0 })
+    }
+    rows
+}
+
+/// Each character has its own moment to lock, so the logo settles in patches rather than a wipe.
+priv fn resolve(seed: u64, step: u64, locked: f32) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for r in 0..LOGO.len() {
+        let text = ""
+        let c: u64 = 0
+        for ch in LOGO[r].chars() {
+            if ch == ' ' || chance(hash(seed, r, c, 2)) < locked {
+                std.text.push_scalar(mut text, ch)
+            } else {
+                text.push(scramble(seed, step, r, c))
+            }
+            c += 1
+        }
+        rows.push(Row { text, shift: slip(seed, step, r, 5) })
+    }
+    rows
+}
+
+priv fn torn(seed: u64, step: u64) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for r in 0..LOGO.len() { rows.push(Row { text: LOGO[r].clone(), shift: slip(seed, step, r, 3) }) }
+    rows
+}
+
+/// Moves about one row in `one_in` by one or two cells either way.
+priv fn slip(seed: u64, step: u64, row: u64, one_in: u64) -> i32 {
+    let h = hash(seed, step, row, 3)
+    if h % one_in != 0 { return 0 }
+    let by = ((h >> 16) % 2 + 1).to_i32()
+    if (h >> 24) % 2 == 0 { by } else { 0 - by }
+}
+
+priv fn scramble(seed: u64, step: u64, row: u64, col: u64) -> str {
+    SCRAMBLE[hash(seed, step, row * LOGO_COLS + col, 4) % SCRAMBLE.len()].clone()
+}
+
+/// Maps a hash to `0..1`.
+priv fn chance(h: u64) -> f32 { (h % 10_000).to_f32() / 10_000.0 }
+
+/// SplitMix64 over the inputs: cheap, repeatable and spread evenly enough to look random.
+@overflow(wrap)
+priv fn hash(seed: u64, a: u64, b: u64, salt: u64) -> u64 {
+    let x = seed + a * 0x9E3779B97F4A7C15 + b * 0xC2B2AE3D27D4EB4F + salt * 0x165667B19E3779F9
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EB
+    x ^ (x >> 31)
+}
