@@ -17,6 +17,8 @@ case "$bin" in *[\"\\%\&\|]*) echo "install.sh: can't install into $bin: unusual
 case "${1:-}" in
     "")
         mkdir -p build
+        # The packages of Blood that EXON uses, as package.lock names them. Quick once they are there.
+        blood pkg fetch
         blood build exon.cli.main -o build/exon
         blood build exon.window.main -o build/exon-window
         ;;
