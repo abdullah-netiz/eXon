@@ -34,21 +34,24 @@ test "volume turns it down to nothing" {
     assert strength(sound(7, 0.5), 850, 1_250) < strength(sound(7, 1.0), 850, 1_250) * 0.55
 }
 
-test "a row that slips is heard" (seed: u64) {
-    let wav = sound(seed, 1.0)
+test "a row that slips is heard" {
     let torn = 0.0f32
     let calm = 0.0f32
     let torn_steps: u64 = 0
     let calm_steps: u64 = 0
-    for step in 25..30u64 {
-        let s = strength(wav, step * 50, step * 50 + 25)
-        if slipped(seed, step, (step * 50).to_f32()) > 0 {
-            torn += s
-            torn_steps += 1
-        } else {
-            calm += s
-            calm_steps += 1
+    for seed in 0..12u64 {
+        let wav = sound(seed, 1.0)
+        for step in 25..30u64 {
+            let s = strength(wav, step * 50, step * 50 + 25)
+            if slipped(seed, step, (step * 50).to_f32()) > 0 {
+                torn += s
+                torn_steps += 1
+            } else {
+                calm += s
+                calm_steps += 1
+            }
         }
     }
-    if torn_steps > 0 && calm_steps > 0 { assert torn / torn_steps.to_f32() > calm / calm_steps.to_f32() * 1.2 }
+    assert torn_steps > 0 && calm_steps > 0
+    assert torn / torn_steps.to_f32() > calm / calm_steps.to_f32() * 2.0
 }

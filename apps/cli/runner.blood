@@ -255,6 +255,14 @@ pub fn show_page(page: exon.page.Page) needs { std.sys.Env, std.sys.Fs, std.sys.
     std.sys.Stdio.write_out(out)?
 }
 
+/// A message for the error output, broken between words if that is a terminal.
+pub fn fitted(message: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty } {
+    if !std.sys.Stdio.is_tty(2) { return message.clone() }
+    let page = exon.page.Page.new()
+    for line in message.lines() { page.line(.Plain, line) }
+    page.fitted(columns() ?? 80).text().trim_end()
+}
+
 /// How wide the terminal is.
 priv fn columns() -> Option<u64> needs { std.sys.Fs, std.sys.Tty } {
     let fd = try { std.sys.Fs.open("/dev/tty", .Read)? } catch { std.sys.IoError { .. } => return .None }

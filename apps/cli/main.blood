@@ -6,7 +6,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         try { dispatch(args.view_of())? } catch {
             Refusal { message } => {
-                std.sys.Stdio.eprintln("exon: $message")
+                std.sys.Stdio.eprintln(fitted("exon: $message"))
                 2
             }
             std.sys.IoError { kind, path } => {

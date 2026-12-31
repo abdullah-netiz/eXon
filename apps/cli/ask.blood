@@ -7,6 +7,8 @@ namespace exon.cli
 
 /// A pipe can hold gigabytes; only its start and end are sent anyway.
 priv const MOST_PIPED: u64 = 4 * 1024 * 1024
+/// A `.bashrc` that loads version managers can take a while.
+priv const SHELL_NS: u64 = 8_000_000_000
 priv const LISTEN_NS: u64 = 120_000_000
 /// Longer than this without a word is no conversation any more.
 priv const SILENCE_NS: u64 = 120_000_000_000
@@ -25,7 +27,7 @@ pub fn ask_command(args: [str]) -> u8
         say("$instructions\n\n---\n\n$message")?
         return 0
     }
-    check_provider(choice, paths)?
+    let found = find_provider(choice, paths)?
     let who = provider_title(choice)
     let input = Keyboard.open()
     let on_screen = std.sys.Stdio.is_tty(1)
@@ -47,12 +49,13 @@ pub fn ask_command(args: [str]) -> u8
     let (message, masked) = exon.assistant.compose(question, about)
     if about is .Some(m) && !a.has("--yes") && !input.is_closed() && !agreed(mut input, m, message, masked, who, paths, paint)? { return INTERRUPTED }
 
-    converse(Talk { choice, instructions, folder: talk_folder(paths)?, reply: a.value("--reply"), paint }, mut input, message)?
+    converse(Talk { choice, found, instructions, folder: talk_folder(paths)?, reply: a.value("--reply"), paint }, mut input, message)?
 }
 
 /// A conversation: who answers, and where a picked command goes.
 priv struct Talk {
     choice: exon.settings.Assistant
+    found: Found
     instructions: str
     /// Where the program that answers runs.
     folder: str
@@ -73,18 +76,25 @@ priv fn converse(t: Talk, mut input: Keyboard, first: str) -> u8
             commands
         }?
     }
-    let cmd = std.sys.command("claude")
+    let cmd = std.sys.command(t.found.program)
     cmd.args = exon.assistant.claude_args(t.instructions, t.choice.model)
     cmd.cwd = t.folder.clone()
-    cmd.env = .Some(["$k=$v" for (k, v) in std.sys.Env.vars() if !exon.assistant.is_claude_variable("$k=")])
+    cmd.env = .Some(talk_env(t.found.path))
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
     defer std.sys.IoChild.abort(move child)
     chat(t, mut input, first) { message => ask_claude(mut child, message, t.paint)? }?
 }
 
+/// What the program that answers gets to know about its surroundings.
+priv fn talk_env(path: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = ["PATH=$path"]
+    for (k, v) in std.sys.Env.vars() { if k != "PATH" && !exon.assistant.is_claude_variable("$k=") { out.push("$k=$v") } }
+    out
+}
+
 /// Asks, offers the commands in the answer, and goes on until the person is done.
 priv fn chat(t: Talk, mut input: Keyboard, first: str, answer: str -> Vec<str> fails E) -> u8
-    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, E }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError, E }
 {
     let paint = t.paint
     let message = first.clone()
@@ -95,9 +105,10 @@ priv fn chat(t: Talk, mut input: Keyboard, first: str, answer: str -> Vec<str> f
         while next.is_empty() {
             let hint = if commands.is_empty() { "ask more, or Enter to leave" } else {
                 let which = if commands.len() == 1 { "1" } else { "1-${commands.len()}" }
-                "$which: ${if t.reply.is_empty() { "run it" } else { "put it at your prompt" }}   or ask more, or Enter to leave"
+                "$which: ${if t.reply.is_empty() { "run it" } else { "put it at your prompt" }}, or ask more, or Enter to leave"
             }
-            std.sys.Stdio.write_out(paint.faint("\n  $hint\n"))?
+            std.sys.Stdio.write_out("\n")?
+            tell([exon.page.span(.Faint, "  $hint")])?
             let text = (input.line(paint.accent("? "))? ?? "").trim()
             if text.is_empty() { return 0 }
             let picked = std.num.parse_u64(text) ?? 0
@@ -115,6 +126,13 @@ priv fn chat(t: Talk, mut input: Keyboard, first: str, answer: str -> Vec<str> f
         message = next
     }
     0
+}
+
+/// One of EXON's own lines, broken between words where the terminal ends.
+priv fn tell(line: Vec<exon.page.Span>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+    let page = exon.page.Page.new()
+    page.lines.push(line.clone())
+    show_page(page)?
 }
 
 /// Runs a suggestion here, after a yes to the exact command.
@@ -136,14 +154,16 @@ priv fn run_picked(mut input: Keyboard, command: str, paint: Paint) needs { std.
 
 /// Says what is about to leave this computer, and lets the person read every word of it.
 priv fn agreed(mut input: Keyboard, m: exon.assistant.Moment, message: str, masked: u64, who: str, paths: Paths, paint: Paint) -> bool
-    needs { std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
 {
     let lines = message.lines().len()
     let what = if m.command.is_empty() { "your question and ${exon.page.count(lines, "line")} of text" } else { "your question, the command and what it printed (${exon.page.count(lines, "line")})" }
-    std.sys.Stdio.write_out("\n  ${paint.ink(.Strong, "This goes to $who:")} $what\n")?
-    if masked > 0 { std.sys.Stdio.write_out(paint.ink(.Warn, "  ${exon.page.count(masked, "secret")} replaced by ${exon.assistant.HIDDEN}\n"))? }
+    std.sys.Stdio.write_out("\n")?
+    tell([exon.page.span(.Strong, "  This goes to $who")])?
+    tell([exon.page.span(.Plain, "  $what")])?
+    if masked > 0 { tell([exon.page.span(.Warn, "  ${exon.page.count(masked, "secret")} replaced by ${exon.assistant.HIDDEN}")])? }
     let case = current_name(paths)?
-    if !case.is_empty() { std.sys.Stdio.write_out(paint.ink(.Warn, "  Case $case is open. Its results may be confidential.\n"))? }
+    if !case.is_empty() { tell([exon.page.span(.Warn, "  Case $case is open. Its results may be confidential.")])? }
     while true {
         let .Some(typed) = input.line(paint.faint("  Enter: send   v: read it first   n: don't  "))? else { return false }
         match std.text.ascii_lower_str(typed.trim()) {
@@ -191,17 +211,45 @@ priv fn provider_title(c: exon.settings.Assistant) -> str {
     if c.model.is_empty() || !(c.provider is .ClaudeCode) { name } else { "$name (${c.model})" }
 }
 
-priv fn check_provider(c: exon.settings.Assistant, paths: Paths) needs { std.sys.Env, std.sys.Fs } fails { Refusal } {
+/// A program and the `PATH` it was found on, which it may need to find its own helpers.
+priv struct Found {
+    program: str
+    path: str
+}
+
+priv fn find_provider(c: exon.settings.Assistant, paths: Paths) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refusal } {
     match c.provider {
         .Off => fail Refusal { message: "the assistant is turned off. Turn it on in ${paths.settings}, under [assistant]." }
-        .ClaudeCode => if std.sys.which("claude", .AllowScripts) is .None {
+        .ClaudeCode => {
+            if find_program("claude") is .Some(f) { return f }
             fail Refusal { message: "the assistant uses Claude Code, which is not installed. Get it at https://claude.com/claude-code, or choose another program with `exon settings`, under [assistant]." }
         }
         .Command => {
             if c.command.is_empty() { fail Refusal { message: "the assistant needs a program: set `command` with `exon settings`, under [assistant]" } }
-            if std.sys.which(c.command[0], .AllowScripts) is .None { fail Refusal { message: "the assistant is set to `${c.command[0]}`, which is not installed" } }
+            if find_program(c.command[0]) is .Some(f) { return f }
+            fail Refusal { message: "the assistant is set to `${c.command[0]}`, which is not installed" }
         }
     }
+}
+
+/// Finds a program the way the person's own shell would. EXON may have been started at login, before
+/// any of the folders that a `.bashrc` adds, such as those of Node.js versions.
+priv fn find_program(name: str) -> Option<Found> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let own = std.sys.Env.var("PATH") ?? ""
+    if std.sys.which(name, .AllowScripts) is .Some(program) { return .Some(Found { program, path: own }) }
+    let cmd = std.sys.command(std.sys.Env.var_non_empty("SHELL") ?? "bash")
+    cmd.args = ["-ic", "printf '\\n%s\\n' \"$$PATH\""]
+    cmd.timeout_ns = SHELL_NS
+    let printed = try { std.sys.Process.run(cmd)?.stdout } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => return .None }
+    let lines = printed.trim().lines()
+    if lines.is_empty() { return .None }
+    // A greeting may come first. fish puts spaces between folders.
+    let path = lines[lines.len() - 1].replace(" /", ":/")
+    for folder in path.split(":") {
+        let program = std.path.join(folder, name)
+        if folder.starts_with("/") && (std.sys.Fs.exists(program) ?? false) { return .Some(Found { program, path }) }
+    }
+    .None
 }
 
 /// An empty folder for the program that answers, so that it finds no project to read.
@@ -258,9 +306,10 @@ priv fn ask_claude(mut child: std.sys.IoChild, message: str, paint: Paint) -> Ve
 
 /// Gives a program the conversation so far and shows what it prints. Gives that text and its commands.
 priv fn ask_program(t: Talk, conversation: str) -> (str, Vec<str>)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
 {
-    let cmd = std.sys.command(t.choice.command[0])
+    let cmd = std.sys.command(t.found.program)
+    cmd.env = .Some(talk_env(t.found.path))
     cmd.args = t.choice.command.slice(1, t.choice.command.len())
     cmd.cwd = t.folder.clone()
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
@@ -325,6 +374,7 @@ priv fn listen(mut child: std.sys.IoChild, mut into: std.bytes.Bytes, mut wait: 
 }
 
 /// The line that shows that an answer is on its way.
+@derive(Copy)
 priv struct Wait {
     paint: Paint
     since: u64
