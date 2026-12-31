@@ -38,6 +38,21 @@ it another key.
 Drag the gap between two panes to resize them. The small square on each side panel pops it out. GNOME draws no title
 bar on these windows: move them with Super+drag.
 
+## Servers
+
+Save an SSH server once, then connect from the palette or with a click in the SERVERS panel:
+
+```sh
+exon server add web01 me@10.0.0.5:2222 --key ~/.ssh/work --about "Shop front end"
+```
+
+"Save a new server" in the palette does the same. The panel shows which servers answer: about once a minute, and only
+while you can see it, EXON opens a connection to the SSH port and closes it. `--no-check` turns that off for a server.
+Hosts in `~/.ssh/config` are listed too, but never checked or changed.
+
+Connections are your system's own `ssh`, which asks for passwords and checks host keys itself; EXON stores neither. When
+a connection drops, its pane stays and Enter connects again. After a restart, a server's tab waits for Enter.
+
 ## Settings
 
 `exon settings` opens `~/.config/exon/settings.toml` in your editor; so does "Edit the settings file" in the palette. The
@@ -81,6 +96,8 @@ tools/live/run.sh                              # drives the built program with r
 | `pkg/layout` | how split panes share a tab |
 | `pkg/commands` | every action, its key, and the palette's search |
 | `pkg/settings` | the settings file |
+| `pkg/servers` | saved servers and the `ssh` command for each |
+| `pkg/reach` | whether a server answers |
 | `pkg/keywords` | keyword rules and file format |
 | `pkg/telemetry` | parsers for `/proc` |
 | `pkg/theme` | palettes and contrast checks |
@@ -88,5 +105,6 @@ tools/live/run.sh                              # drives the built program with r
 | `packaging` | app entry, icon and login service |
 | `tools` | the installer and the live tests |
 
-Packages under `pkg/` never open a window or touch the system, so each is tested on its own. Code adapted from other
+Packages under `pkg/` never open a window or touch the system, so each is tested on its own. The exception is
+`pkg/reach`, which uses the network. Code adapted from other
 projects is listed in `THIRD-PARTY-NOTICES.md`.
