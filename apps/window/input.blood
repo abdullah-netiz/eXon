@@ -38,7 +38,7 @@ priv fn handle(mut app: App, shells: view Shells, window: u64, ev: ui.engine.Hos
         return
     }
     // The key that skips the startup animation still reaches the shell: people type early.
-    if kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT { app.boot.skip(now) }
+    if kind == ui.engine.EV_KEY || kind == ui.engine.EV_TEXT { if app.boot.skip(now) { hush(mut app) } }
     if kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP {
         app.windows[w].x = ev.a.to_f32() / 16.0
         app.windows[w].y = ev.b.to_f32() / 16.0

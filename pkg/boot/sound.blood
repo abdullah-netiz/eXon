@@ -1,0 +1,125 @@
+/// The sound of the startup sequence, computed from the same numbers as the picture: a row that slips
+/// sideways is heard tearing in the same moment.
+///
+/// It is made up here and not recorded, so there is no file to ship and nobody else's work in it.
+namespace exon.boot
+
+pub const SAMPLE_RATE: u64 = 48_000
+priv const SAMPLES_PER_MS: u64 = SAMPLE_RATE / 1_000
+priv const STEP: u64 = 50 * SAMPLES_PER_MS
+priv const TAU: f32 = 6.2831855
+/// The loudest it gets at full volume. Headphones may be on, so it stays well below what is possible.
+priv const PEAK: f32 = 0.8
+
+/// The whole sequence as a WAV file: one channel of 16-bit samples. `volume` goes from 0 to 1.
+pub fn sound(seed: u64, volume: f32) -> Vec<u8> {
+    let total = (GLITCH_END + REVEAL) / MS * SAMPLES_PER_MS
+    let out: Vec<u8> = Vec.with_capacity(44 + total * 2)
+    header(mut out, total * 2)
+    let loud = std.f32.clamp(volume, 0.0, 1.0) * PEAK
+    // Tones keep their place in the wave between samples, or a change of pitch would click.
+    let voice = 0.0f32
+    let drone = 0.0f32
+    for i in 0..total {
+        let ms = i.to_f32() / SAMPLES_PER_MS.to_f32()
+        let x = static(seed, i, ms) + data(seed, i, ms, mut voice) + landing(i, ms, mut drone) + tear(seed, i, ms) + leaving(seed, i, ms)
+        // Bends the peaks over instead of cutting them off.
+        let soft = x / (1.0 + std.f32.abs(x))
+        let ends = std.f32.min(std.f32.min(ms / 3.0, 1.0), (total - i).to_f32() / (40.0 * SAMPLES_PER_MS.to_f32()))
+        let level = (soft * ends * loud * 32_767.0).to_i32()
+        out.push_u16_le((level & 0xFFFF).to_u16())
+    }
+    out
+}
+
+priv fn header(mut out: Vec<u8>, bytes: u64) {
+    out.push_str("RIFF")
+    out.push_u32_le((36 + bytes).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(SAMPLE_RATE.to_u32())
+    out.push_u32_le((SAMPLE_RATE * 2).to_u32())
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(bytes.to_u32())
+}
+
+/// From -1 to 1, staying the same for `hold` samples. The longer it holds, the coarser it sounds.
+priv fn rough(seed: u64, i: u64, hold: u64) -> f32 { chance(hash(seed, i / hold, 0, 5)) * 2.0 - 1.0 }
+
+/// Where in its step a sample is, from 0 to 1.
+priv fn within(i: u64) -> f32 { (i % STEP).to_f32() / STEP.to_f32() }
+
+/// While characters gather: static that thickens and flickers.
+priv fn static(seed: u64, i: u64, ms: f32) -> f32 {
+    let end = (NOISE_END / MS).to_f32()
+    if ms >= end { return 0.0 }
+    let step = i / STEP
+    let flicker = 0.25 + 0.75 * chance(hash(seed, step, 0, 6))
+    let hold = 2 + hash(seed, step, 0, 7) % 22
+    rough(seed, i, hold) * (ms / end) * flicker * 0.9
+}
+
+/// While characters lock: a burst of data, one short tone or stutter for each step.
+priv fn data(seed: u64, i: u64, ms: f32, mut voice: f32) -> f32 {
+    if ms < (NOISE_END / MS).to_f32() || ms >= (RESOLVE_END / MS).to_f32() { return 0.0 }
+    let step = i / STEP
+    let pick = hash(seed, step, 0, 8)
+    let at = within(i)
+    // Some steps are silent, which is what makes the rest sound broken.
+    if pick % 5 == 0 { return 0.0 }
+    let stutter: u64 = 1 << ((pick >> 8) % 3)
+    let beat = at * stutter.to_f32()
+    let fade = 1.0 - (beat - std.f32.floor(beat))
+    let pitch = 180.0 * std.f32.exp(chance(pick >> 16) * 2.6)
+    if pick % 5 == 1 { return rough(seed, i, 10) * fade * 0.55 }
+    let bend = if pick % 5 == 2 { 1.0 - 0.7 * at } else { 1.0 }
+    voice += pitch * bend / SAMPLE_RATE.to_f32()
+    voice -= std.f32.floor(voice)
+    (if voice < 0.5 { 0.5 } else { -0.5 }) * fade
+}
+
+/// The logo is whole: a low thump with a chord ringing out above it.
+priv fn landing(i: u64, ms: f32, mut drone: f32) -> f32 {
+    let since = ms - (RESOLVE_END / MS).to_f32()
+    if since < 0.0 { return 0.0 }
+    drone += (44.0 + 130.0 * std.f32.exp(0.0 - since / 28.0)) / SAMPLE_RATE.to_f32()
+    drone -= std.f32.floor(drone)
+    let thump = std.f32.sin(drone * TAU) * std.f32.exp(0.0 - since / 130.0) * 1.6
+    let t = i.to_f32() / SAMPLE_RATE.to_f32()
+    let chord = 0.0f32
+    for (pitch, part) in [(110.0f32, 0.30f32), (164.8, 0.22), (220.9, 0.20), (329.6, 0.12), (659.9, 0.05)] {
+        let turns = pitch * t
+        chord += std.f32.sin((turns - std.f32.floor(turns)) * TAU) * part
+    }
+    thump + chord * std.f32.exp(0.0 - since / 300.0) * std.f32.min(since / 6.0, 1.0)
+}
+
+/// A torn burst for each step in which a row of the picture slips, louder for more rows.
+priv fn tear(seed: u64, i: u64, ms: f32) -> f32 {
+    let step = i / STEP
+    let rows = slipped(seed, step, ms)
+    if rows == 0 { return 0.0 }
+    let fade = 1.0 - within(i)
+    let gate = if (i / (4 * SAMPLES_PER_MS)) % 2 == 0 { 1.0 } else { 0.35 }
+    rough(seed, i, 14) * fade * fade * gate * std.f32.min(0.35 + 0.15 * rows.to_f32(), 0.95)
+}
+
+/// How many rows are out of place in a step, as `resolve` and `torn` draw them.
+priv fn slipped(seed: u64, step: u64, ms: f32) -> u64 {
+    let one_in: u64 = if ms >= (NOISE_END / MS).to_f32() && ms < (RESOLVE_END / MS).to_f32() { 5 } else if ms >= (HOLD_END / MS).to_f32() && ms < (GLITCH_END / MS).to_f32() { 3 } else { return 0 }
+    let n: u64 = 0
+    for r in 0..LOGO.len() { if slip(seed, step, r, one_in) != 0 { n += 1 } }
+    n
+}
+
+/// The logo fades: air rushing out.
+priv fn leaving(seed: u64, i: u64, ms: f32) -> f32 {
+    let since = ms - (GLITCH_END / MS).to_f32()
+    if since < 0.0 { return 0.0 }
+    let left = 1.0 - since / (REVEAL / MS).to_f32()
+    rough(seed, i, 3 + ((1.0 - left) * 30.0).to_u64()) * left * left * 0.35
+}

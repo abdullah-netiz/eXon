@@ -30,7 +30,7 @@ exon autostart on
 
 | | |
 |---|---|
-| ![The EXON logo appearing out of broken characters](docs/images/startup.png) **It starts with a glitch.** Any key skips it, and a setting turns it off. | ![The command palette with research commands](docs/images/palette.png) **One palette for everything.** Press Ctrl+Shift+P, type a few letters, press Enter. |
+| ![The EXON logo appearing out of broken characters](docs/images/startup.png) **It starts with a glitch** you can see and hear. Any key skips it, and the palette sets its volume. | ![The command palette with research commands](docs/images/palette.png) **One palette for everything.** Press Ctrl+Shift+P, type a few letters, press Enter. |
 | ![A website's headers with remarks, in magenta](docs/images/magenta.png) **Results you can read.** EXON runs the usual tools and tells you what is worth a look. | ![A research case with its runs and a finding, in cyan](docs/images/cyan.png) **Your colors.** Six themes, your own accent, and sliders for scanlines and glow. |
 
 The pictures show EXON at work on a small made-up network. Every number on the panels is a real reading, never decoration.

@@ -14,13 +14,14 @@ check() { mkdir "$out/$1"; timeout 90 ./desk.sh "$1" /usr/bin/python3 -B "$1.py"
 check splits & check popouts & wait
 check resume & check palette & wait
 check servers & check case & wait
+check sound
 # The research modules, in a private network with a made-up website and a second machine.
 modules() { timeout 90 ./research.sh python3 -B research.py "$(dirname "$program")/exon" "$out/research-$1" "$1" > "$out/research-$1.txt" 2>&1; }
 mkdir "$out/research-rest" "$out/research-scans"; modules rest & modules scans & wait
 # Alone, because it also measures. The screen is small enough for one window to cover another.
 SCREEN=1400x900 check wayland
 failed=0
-for t in splits popouts resume palette servers case research-rest research-scans wayland; do
+for t in splits popouts resume palette servers case sound research-rest research-scans wayland; do
     echo "$t: $(grep -c ^PASS "$out/$t.txt") passed, $(grep -c ^FAIL "$out/$t.txt") failed"
     grep -E '^(FAIL|Traceback|     )' "$out/$t.txt"
     # Every script prints its log last, so a missing one means it stopped halfway.

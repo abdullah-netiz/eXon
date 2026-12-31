@@ -43,7 +43,7 @@ zoom = ""
     let got = s.settings
     assert got.startup is .Off && got.colors.theme == "cyan" && got.colors.accent == .Some(exon.theme.Rgb.hex(0x102030))
     assert got.colors.tuning.saturation == 0.5 && got.font_size == 15.0 && !got.cursor_blink && got.scrollback == 500 && !got.show_panels
-    assert got.effects == Effects { scanlines: 0.0, glow: 0.25 }
+    assert got.effects == Effects { scanlines: 0.0, glow: 0.25, sound: 0.5 }
     // Moving a panel to one side takes it off the other.
     assert got.docks == Docks { left: [.Network], right: [.Research, .Servers, .Keywords] }
     assert got.keys.chord_of(.Zoom) is .None && got.keys.find(exon.commands.Chord.parse("ctrl+shift+e")?) == .Some(.SplitRight)
@@ -82,14 +82,14 @@ test "every change can be read back" {
     for start in ["", template()] {
         let text = change(start, .Tuning { tuning })?
         text = change(text, .FontSize { size: 13.5 })?
-        text = change(text, .Effects { effects: Effects { scanlines: 0.0, glow: 0.85 } })?
+        text = change(text, .Effects { effects: Effects { scanlines: 0.0, glow: 0.85, sound: 0.2 } })?
         text = change(text, .Docks { docks: docks.clone() })?
         text = change(text, .Key { action: .Zoom, chord: .Some(e) })?
         text = change(text, .Key { action: .PopOut, chord: .None })?
         text = change(text, .Key { action: .BiggerText, chord: .None })?
         let got = read(text)
         assert got.problems.is_empty()
-        assert got.settings.colors.tuning == tuning && got.settings.font_size == 13.5 && got.settings.effects == Effects { scanlines: 0.0, glow: 0.85 } && got.settings.docks == docks
+        assert got.settings.colors.tuning == tuning && got.settings.font_size == 13.5 && got.settings.effects == Effects { scanlines: 0.0, glow: 0.85, sound: 0.2 } && got.settings.docks == docks
         assert got.settings.keys.find(e) == .Some(.Zoom) && got.settings.keys.chord_of(.PopOut) is .None
     }
 }

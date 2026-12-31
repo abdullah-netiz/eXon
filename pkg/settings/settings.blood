@@ -9,11 +9,13 @@ pub const MAX_FONT: f32 = 32.0
 pub const USUAL_FONT: f32 = 12.5
 priv const MAX_SCROLLBACK: u64 = 200_000
 
-/// The screen effects, each from 0 (off) to 1.
+/// What makes it feel like an old machine, each from 0 (off) to 1.
 @derive(Copy, Eq, Show)
 pub struct Effects {
     pub scanlines: f32 = 0.3
     pub glow: f32 = 0.6
+    /// The volume of the startup sound.
+    pub sound: f32 = 0.5
 }
 
 @derive(Eq, Show)
@@ -96,6 +98,7 @@ priv fn apply(mut s: Settings, path: str, v: toml.Value) fails { Wrong } {
         "colors.blend" => s.colors.tuning.unify = number_of(v, 0.0, 1.0)?
         "effects.scanlines" => s.effects.scanlines = number_of(v, 0.0, 1.0)?
         "effects.glow" => s.effects.glow = number_of(v, 0.0, 1.0)?
+        "effects.sound" => s.effects.sound = number_of(v, 0.0, 1.0)?
         "text.size" => s.font_size = number_of(v, MIN_FONT, MAX_FONT)?
         "text.cursor_blink" => s.cursor_blink = flag_of(v)?
         "text.scrollback" => s.scrollback = number_of(v, 0.0, MAX_SCROLLBACK.to_f32())?.to_u64()
@@ -198,7 +201,7 @@ pub fn change(text: str, c: Change) -> str fails { toml.EditError } {
             let two = set(one, "colors.brightness", number(t.lightness))?
             set(two, "colors.blend", number(t.unify))?
         }
-        .Effects(e) => set(set(base, "effects.scanlines", number(e.scanlines))?, "effects.glow", number(e.glow))?
+        .Effects(e) => set(set(set(base, "effects.scanlines", number(e.scanlines))?, "effects.glow", number(e.glow))?, "effects.sound", number(e.sound))?
         .FontSize(size) => set(base, "text.size", number(size))?
         .Docks(d) => set(set(base, "panels.left", names(d.left))?, "panels.right", names(d.right))?
         .Key { action, chord } => set(base, "keys.${action.name()}", toml.format_toml_string(if chord is .Some(k) { k.text() } else { "" }))?
@@ -237,6 +240,7 @@ blend = 0.35                # how far terminal colors lean to the theme: 0 to 1
 [effects]
 scanlines = 0.3             # lines of an old screen: 0 is off, 1 is strong
 glow = 0.6                  # soft light around what matters: 0 is off, 1 is strong
+sound = 0.5                 # the glitch you hear with the opening animation: 0 is silent
 
 [text]
 size = 12.5

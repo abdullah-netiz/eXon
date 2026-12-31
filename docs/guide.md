@@ -27,7 +27,7 @@ commands, Ctrl+0 brings the normal text size back, and Ctrl+Shift+Q closes EXON.
 `exon settings` opens `~/.config/exon/settings.toml` in your editor, and so does "Edit the settings file" in the palette. The
 file explains each setting. Changes apply as soon as you save. The palette writes to the same file and keeps your comments.
 
-You can choose the theme, your own accent and background, scanlines and glow, the text size, the startup animation, which
+You can choose the theme, your own accent and background, scanlines and glow, the text size, the startup animation and its sound, which
 panels sit on which side, and every key. A mistake shows in EXON's bottom bar while the rest of the file still applies;
 `exon settings check` lists all of them.
 

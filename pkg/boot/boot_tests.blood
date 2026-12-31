@@ -52,15 +52,15 @@ test "the same seed and time give the same frame" (seed: u64) {
 
 test "a key press jumps to the fade once" {
     let b = Boot.start(.Glitch, 1, T0)
-    b.skip(T0 + 100 * MS)
+    assert b.skip(T0 + 100 * MS)
     assert b.frame(T0 + 100 * MS).phase is .Reveal
-    b.skip(T0 + 300 * MS)
+    assert !b.skip(T0 + 300 * MS)
     assert b.is_done(T0 + 350 * MS)
 }
 
 test "a key press during the fade does not restart it" {
     let b = Boot.start(.Glitch, 1, T0)
-    b.skip(T0 + 1_600 * MS)
+    assert !b.skip(T0 + 1_600 * MS)
     assert b.is_done(T0 + 1_750 * MS)
 }
 

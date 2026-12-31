@@ -74,10 +74,18 @@ pub fn Boot.start(style: Style, seed: u64, now_ns: u64) -> Boot {
     Boot { style, seed, started_ns: now_ns, skipped_ns: .None }
 }
 
-/// Jumps to the fade. A second key press, or one during the fade, changes nothing.
-pub fn Boot.skip(mut b: Boot, now_ns: u64) {
-    if b.skipped_ns is .None && now_ns < b.reveal_at() { b.skipped_ns = .Some(now_ns) }
+/// Jumps to the fade, and says whether it did. A second key press, or one during the fade, changes
+/// nothing.
+pub fn Boot.skip(mut b: Boot, now_ns: u64) -> bool {
+    if b.skipped_ns is .Some(_) || now_ns >= b.reveal_at() { return false }
+    b.skipped_ns = .Some(now_ns)
+    true
 }
+
+/// The number that decides how the sequence looks, for the sound that goes with it.
+pub fn Boot.seed(b: Boot) -> u64 { b.seed }
+
+pub fn Boot.glitches(b: Boot) -> bool { b.style is .Glitch }
 
 pub fn Boot.is_done(b: Boot, now_ns: u64) -> bool {
     b.style is .Off || now_ns >= b.reveal_at() + REVEAL

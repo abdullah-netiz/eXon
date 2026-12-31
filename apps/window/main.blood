@@ -27,6 +27,8 @@ priv struct App {
     theme_for_now: Option<str>
     boot: exon.boot.Boot
     boot_step: u64 = 0
+    /// The process that plays the startup sound.
+    playing: Option<u64> = .None
     /// Numbers tabs, panes and windows alike. Never reused, so a late message can't reach a newcomer.
     next_id: u64 = 1
     /// The divider being dragged.
@@ -89,6 +91,7 @@ priv fn start(o: Options) -> u8
     }
     let app = open_app(o, move home, text)
     if !unreadable.is_empty() { app.frame.problem = unreadable }
+    if app.boot.glitches() && !app.offscreen && app.windows[0].sh.is_open() { app.playing = play_startup(app.home, app.boot.seed(), app.frame.settings.effects.sound) }
     if !app.windows[0].sh.is_open() {
         std.sys.Stdio.eprintln("exon-window: could not open a window. EXON needs a Vulkan driver and a Wayland or X11 session.")
         return 1

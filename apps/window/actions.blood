@@ -183,6 +183,10 @@ priv fn commands_input(mut app: App, shells: view Shells, ev: ui.engine.HostEven
             }
             ui.engine.HOST_KEY_LEFT | ui.engine.HOST_KEY_RIGHT => {
                 c.turn(ev.a == ui.engine.HOST_KEY_RIGHT)
+                if c.chosen() == .Some(.Turn { dial: .Sound }) {
+                    hush(mut app)
+                    app.playing = play_startup(app.home, now, c.draft.effects.sound)
+                }
                 moved = false
             }
             ui.engine.HOST_KEY_UP => c.picker.step(false, 1)
@@ -337,7 +341,7 @@ priv fn choose(mut app: App, shells: view Shells, draft: exon.settings.Settings,
             app.frame.commands = .None
             change_settings(mut app, shells, match dial {
                 .TextSize => .FontSize { size: draft.font_size }
-                .Scanlines | .Glow => .Effects { effects: draft.effects }
+                .Scanlines | .Glow | .Sound => .Effects { effects: draft.effects }
                 .Strength | .Brightness | .Blend => .Tuning { tuning: draft.colors.tuning }
             }, now)
             settle(mut app, shells, now)
