@@ -6,8 +6,9 @@
 #   tools/live/run.sh [PROGRAM]     PROGRAM is build/exon-window unless given
 #
 # Pictures and logs stay in the folder it prints.
-cd "$(dirname "$0")" || exit 2
-program=$(realpath "${1:-../../build/exon-window}") || exit 2
+here=$(realpath "$(dirname "$0")")
+program=$(realpath -e "${1:-$here/../../build/exon-window}") || exit 2
+cd "$here" || exit 2
 out=$(mktemp -d "${TMPDIR:-/tmp}/exon-live.XXXXXX")
 check() { mkdir "$out/$1"; timeout 90 ./desk.sh "$1" /usr/bin/python3 -B "$1.py" "$program" "$out/$1" > "$out/$1.txt" 2>&1; }
 # Two at a time: each brings a desktop, an X server and a full shell startup.
