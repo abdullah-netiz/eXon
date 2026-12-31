@@ -7,7 +7,7 @@ sig(T.XTestFakeKeyEvent,[P,C.c_uint,C.c_int,U]); sig(T.XTestFakeMotionEvent,[P,C
 sig(X.XFlush,[P]); sig(X.XSync,[P,C.c_int]); sig(X.XDefaultRootWindow,[P],U); sig(X.XSetInputFocus,[P,U,C.c_int,U]); sig(X.XMoveWindow,[P,U,C.c_int,C.c_int]); sig(X.XFetchName,[P,U,C.POINTER(C.c_char_p)]); sig(X.XRaiseWindow,[P,U])
 sig(X.XQueryTree,[P,U,C.POINTER(U),C.POINTER(U),C.POINTER(C.POINTER(U)),C.POINTER(C.c_uint)])
 HANDLER=C.CFUNCTYPE(C.c_int,P,P)(lambda a,b:0); X.XSetErrorHandler(HANDLER)
-NAMES={" ":"space","/":"slash",".":"period","-":"minus",">":"greater","_":"underscore","$":"dollar",";":"semicolon","&":"ampersand",'"':"quotedbl","=":"equal","@":"at",":":"colon"}
+NAMES={" ":"space","/":"slash",".":"period","-":"minus",">":"greater","_":"underscore","$":"dollar",";":"semicolon","&":"ampersand",'"':"quotedbl","=":"equal","@":"at",":":"colon","*":"asterisk","|":"bar"}
 class Desk:
     def __init__(s,num,out,size="2400x900"):
         s.D=":%d"%num; s.out=out; os.makedirs(out,exist_ok=True)
@@ -50,7 +50,7 @@ class Desk:
         X.XFlush(s.d); time.sleep(.01)
     def cs(s,l): s.key(l,"Control_L","Shift_L")
     def text(s,t):
-        for c in t: s.key(NAMES.get(c,c),*(("Shift_L",) if c in '>_$&"@:' or c.isupper() else ()))
+        for c in t: s.key(NAMES.get(c,c),*(("Shift_L",) if c in '>_$&"@:*|' or c.isupper() else ()))
     def ask(s,cmd,wait=8):
         """Runs a command in the focused terminal and returns what it wrote."""
         f=s.out+"/answer"
