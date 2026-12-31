@@ -143,6 +143,7 @@ pub fn draw_window(f: Frame, look: Look, mut v: ui.View<Msg>) {
             }
             .Pane(id) => popped_pane(f, look, id, mut v)
         }
+        scanlines(f, look, mut v)
     }
 }
 
@@ -172,12 +173,14 @@ priv fn main_window(f: Frame, mut v: ui.View<Msg>) {
         tabs(f, mut v)
         for pane in placed {
             let r = pane.rect
+            if f.focused && pane.id == current { halo(f, mut v, ui.Rect.new(r.x, r.y, r.w, r.h), p.border_active, 7) }
             outline(mut v, ui.Rect.new(r.x, r.y, r.w, r.h), if f.focused && pane.id == current { p.border_active } else { p.border })
         }
         for slot in f.slots() { draw_panel(f, slot.panel, slot.rect, false, mut v) }
         status_bar(f, mut v)
     }
     for pane in placed { terminal(f, pane.id, inside(pane.rect), mut v) }
+    if f.focused { for pane in placed { if pane.id == current { inner_light(f, mut v, ui.Rect.new(pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h)) } } }
     if f.commands is .Some(c) { commands_layer(f, c, mut v) }
     if f.boot.cover > 0.0 { boot_layer(f, mut v) }
 }
@@ -193,10 +196,11 @@ priv fn terminal(f: Frame, id: u64, r: ui.Rect, mut v: ui.View<Msg>) {
 
 priv fn top_bar(f: Frame, mut v: ui.View<Msg>) {
     let p = f.palette
-    label(mut v, 12.0, 8.0, 60.0, "EXON", 13.0, p.accent, .Left)
+    lit_label(f, mut v, 12.0, 8.0, 60.0, "EXON", 13.0, p.accent, .Left)
     label(mut v, 62.0, 10.0, 200.0, "// ${f.date}", SMALL, p.text_faint, .Left)
     label(mut v, 260.0, 10.0, f.w - 272.0, f.hint, TINY, p.text_dim, .Right)
     fill(mut v, 0.0, BAR - 2.0, f.w, 1.0, p.border, 1.0)
+    halo(f, mut v, ui.Rect.new(12.0, BAR - 3.0, 38.0, 3.0), p.accent, 7)
     fill(mut v, 12.0, BAR - 3.0, 38.0, 3.0, p.accent, 1.0)
 }
 
@@ -225,7 +229,10 @@ priv fn tabs(f: Frame, mut v: ui.View<Msg>) {
     for i in 0..f.tabs.len() {
         let x = r.x + w * i.to_f32()
         let on = i == f.active
-        if on { fill(mut v, x, r.y - 20.0, w - 4.0, 20.0, p.accent, 1.0) } else { outline(mut v, ui.Rect.new(x, r.y - 20.0, w - 4.0, 20.0), p.border) }
+        if on {
+            halo(f, mut v, ui.Rect.new(x, r.y - 20.0, w - 4.0, 20.0), p.accent, 7)
+            fill(mut v, x, r.y - 20.0, w - 4.0, 20.0, p.accent, 1.0)
+        } else { outline(mut v, ui.Rect.new(x, r.y - 20.0, w - 4.0, 20.0), p.border) }
         label(mut v, x + 8.0, r.y - 17.0, w - 20.0, fit(f.tab_label(i), w - 20.0, SMALL), SMALL, if on { p.bg } else { p.text_dim }, .Left)
     }
 }

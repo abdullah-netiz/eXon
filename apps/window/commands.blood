@@ -10,7 +10,7 @@ priv const PALETTE_FOOT: f32 = 28.0
 
 /// A value that Left and Right adjust.
 @derive(Copy, Eq, Show)
-pub enum Dial { Strength, Brightness, Blend, TextSize }
+pub enum Dial { Scanlines, Glow, Strength, Brightness, Blend, TextSize }
 
 @derive(Eq, Show)
 pub enum Choice {
@@ -66,7 +66,7 @@ priv fn choices_for(f: Frame, s: exon.settings.Settings) -> Vec<Choice> {
     for action in exon.commands.actions() { if action != .Commands { out.push(.Run { action }) } }
     for server in f.servers { out.push(.Connect { name: server.name.clone() }) }
     for name in exon.theme.builtin_names() { out.push(.Theme { name: name.clone() }) }
-    for dial in [Dial.Strength, Dial.Brightness, Dial.Blend, Dial.TextSize] { out.push(.Turn { dial }) }
+    for dial in [Dial.Scanlines, Dial.Glow, Dial.Strength, Dial.Brightness, Dial.Blend, Dial.TextSize] { out.push(.Turn { dial }) }
     for usage in f.keywords { out.push(.Keyword { usage: usage.clone() }) }
     for panel in exon.settings.panels() {
         if f.popped.contains(panel) {
@@ -98,6 +98,8 @@ pub fn choice_title(c: Choice) -> str {
         .Run(action) => action.title()
         .Theme(name) => "Theme: $name"
         .Turn(dial) => match dial {
+            .Scanlines => "Scanlines"
+            .Glow => "Glow"
             .Strength => "Color strength"
             .Brightness => "Color brightness"
             .Blend => "Color blend of terminal text"
@@ -147,6 +149,8 @@ pub fn Commands.turn(mut c: Commands, up: bool) {
     let at = std.f32.round((v - least) / step)
     let next = std.f32.clamp(least + (if up { at + 1.0 } else { at - 1.0 }) * step, least, most)
     match dial {
+        .Scanlines => c.draft.effects.scanlines = next
+        .Glow => c.draft.effects.glow = next
         .Strength => c.draft.colors.tuning.saturation = next
         .Brightness => c.draft.colors.tuning.lightness = next
         .Blend => c.draft.colors.tuning.unify = next
@@ -156,6 +160,7 @@ pub fn Commands.turn(mut c: Commands, up: bool) {
 
 priv fn dial_range(d: Dial) -> (f32, f32, f32) {
     match d {
+        .Scanlines | .Glow => (0.0, 1.0, 0.05)
         .Strength => (0.0, 2.0, 0.05)
         .Brightness => (-0.5, 0.5, 0.02)
         .Blend => (0.0, 1.0, 0.05)
@@ -165,6 +170,8 @@ priv fn dial_range(d: Dial) -> (f32, f32, f32) {
 
 priv fn dial_value(d: Dial, s: exon.settings.Settings) -> f32 {
     match d {
+        .Scanlines => s.effects.scanlines
+        .Glow => s.effects.glow
         .Strength => s.colors.tuning.saturation
         .Brightness => s.colors.tuning.lightness
         .Blend => s.colors.tuning.unify
@@ -177,7 +184,7 @@ priv fn dial_text(d: Dial, s: exon.settings.Settings) -> str {
     match d {
         .TextSize => exon.settings.number(v)
         .Brightness => "${if v > 0.004 { "+" } else { "" }}${exon.settings.number(v * 100.0)}%"
-        .Strength | .Blend => percent(v)
+        .Scanlines | .Glow | .Strength | .Blend => if v > 0.0 { percent(v) } else { "off" }
     }
 }
 
@@ -211,6 +218,7 @@ priv fn commands_layer(f: Frame, c: Commands, mut v: ui.View<Msg>) {
     let r = f.palette_rect(c)
     v.col("commands", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(p.bg, 0.4)), overlay: true }) }) { mut v =>
         fill(mut v, r.x, r.y, r.w, r.h, p.surface, 1.0)
+        halo(f, mut v, r, p.border_active, 12)
         outline(mut v, r, p.border_active)
         fill(mut v, r.x, r.y, 38.0, 3.0, p.accent, 1.0)
         let left = r.x + 16.0

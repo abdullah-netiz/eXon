@@ -122,7 +122,7 @@ pub fn Frame.server_state(f: Frame, s: exon.servers.Server) -> (str, Tone) {
     for n in f.seen {
         if n.name == s.name {
             return match n.reach {
-                .Up(ms) => ("$ms ms", .Good)
+                .Up(ms) => (if ms == 0 { "<1 ms" } else { "$ms ms" }, .Good)
                 .Down => ("down", .Bad)
                 .NoName => ("not found", .Bad)
             }

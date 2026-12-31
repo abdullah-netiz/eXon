@@ -335,7 +335,11 @@ priv fn choose(mut app: App, shells: view Shells, draft: exon.settings.Settings,
         }
         .Turn(dial) => {
             app.frame.commands = .None
-            change_settings(mut app, shells, if dial is .TextSize { .FontSize { size: draft.font_size } } else { .Tuning { tuning: draft.colors.tuning } }, now)
+            change_settings(mut app, shells, match dial {
+                .TextSize => .FontSize { size: draft.font_size }
+                .Scanlines | .Glow => .Effects { effects: draft.effects }
+                .Strength | .Brightness | .Blend => .Tuning { tuning: draft.colors.tuning }
+            }, now)
             settle(mut app, shells, now)
         }
         .Connect(name) => {

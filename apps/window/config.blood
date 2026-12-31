@@ -29,6 +29,8 @@ priv fn reload(mut app: App, shells: view Shells, text: str, now: u64) needs { u
         c.refresh(app.frame, next)
         app.frame.commands = .Some(c)
     }
+    // Effects are read while drawing, in every window.
+    if next.effects != before.effects { for i in 0..app.windows.len() { app.windows[i].dirty = true } }
     wear(mut app, shells, next, now)
     sync_layout(mut app, shells, now)
 }

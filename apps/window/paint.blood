@@ -3,10 +3,12 @@
 namespace exon.window
 
 /// `out` is true in a window of its own, where the button puts the panel back.
-priv fn heading(mut v: ui.View<Msg>, p: exon.theme.Palette, r: ui.Rect, title: str, note: str, out: bool) {
+priv fn heading(f: Frame, mut v: ui.View<Msg>, r: ui.Rect, title: str, note: str, out: bool) {
+    let p = f.palette
     fill(mut v, r.x, r.y, r.w, 1.0, p.border, 1.0)
+    halo(f, mut v, ui.Rect.new(r.x, r.y, 14.0, 2.0), p.accent, 5)
     fill(mut v, r.x, r.y, 14.0, 2.0, p.accent, 1.0)
-    label(mut v, r.x, r.y + 4.0, r.w, title, SMALL, p.text, .Left)
+    lit_label(f, mut v, r.x, r.y + 4.0, r.w, title, SMALL, p.text, .Left)
     label(mut v, r.x, r.y + 4.0, r.w - 20.0, note, SMALL, p.text_dim, .Right)
     pop_icon(mut v, p, pop_button(r), out)
 }
@@ -28,7 +30,9 @@ priv fn pair(mut v: ui.View<Msg>, p: exon.theme.Palette, x: f32, y: f32, w: f32,
 }
 
 /// Columns from the right edge, newest last; the empty part shows how much history is missing.
-priv fn graph(mut v: ui.View<Msg>, p: exon.theme.Palette, r: ui.Rect, h: exon.telemetry.History, top: f32, color: exon.theme.Rgb) {
+priv fn graph(f: Frame, mut v: ui.View<Msg>, r: ui.Rect, h: exon.telemetry.History, top: f32, color: exon.theme.Rgb) {
+    let p = f.palette
+    let glow = f.effects().glow
     fill(mut v, r.x, r.y, r.w, r.h, p.surface, 1.0)
     for i in 1..4u64 { fill(mut v, r.x, r.y + r.h * i.to_f32() / 4.0, r.w, 0.5, p.border, 0.35) }
     let step = r.w / exon.telemetry.HISTORY.to_f32()
@@ -36,6 +40,11 @@ priv fn graph(mut v: ui.View<Msg>, p: exon.theme.Palette, r: ui.Rect, h: exon.te
     for i in 0..h.len() {
         let tall = std.f32.max(r.h * std.f32.clamp(h.at(i) / top, 0.0, 1.0), 1.0)
         let x = r.x + step * (first + i).to_f32()
+        if glow > 0.0 {
+            // Just above each column's top, where a bright line would light the air.
+            fill(mut v, x, std.f32.max(r.y + r.h - tall - 2.0, r.y), step - 1.0, 2.0, color, 0.05 * glow)
+            fill(mut v, x, std.f32.max(r.y + r.h - tall - 5.0, r.y), step - 1.0, 5.0, color, 0.02 * glow)
+        }
         fill(mut v, x, r.y + r.h - tall, step - 1.0, tall, color, 0.35)
         fill(mut v, x, r.y + r.h - tall, step - 1.0, 1.5, color, 1.0)
     }
@@ -67,9 +76,13 @@ priv fn outline(mut v: ui.View<Msg>, r: ui.Rect, c: exon.theme.Rgb) {
 }
 
 priv fn label(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, size: f32, c: exon.theme.Rgb, align: ui.TextAlign) {
+    tinted_label(mut v, x, y, w, text, size, ink(c, 1.0), align)
+}
+
+priv fn tinted_label(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, size: f32, color: ui.Color, align: ui.TextAlign) {
     if text.is_empty() { return }
     let font = ui.Font { face: ui.FACE_MONO, explicit_face: true, size_pt: size, align, tabular_digits: true }
-    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, w, size * 1.4), color: ink(c, 1.0), font })
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, w, size * 1.4), color, font })
 }
 
 priv fn glyph_at(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, glyph: str, size: f32, c: exon.theme.Rgb, a: f32) {

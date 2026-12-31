@@ -361,3 +361,26 @@ test "a session remembers which server a pane was for" {
 test "the last character is taken off whole" {
     assert without_last("né") == "n" && without_last("a") == "" && without_last("") == ""
 }
+
+test "glow fades with distance and is gone at 0" {
+    for i in 1..12u64 { assert ring_light(i, 12, 1.0) < ring_light(i - 1, 12, 1.0) }
+    // The last ring is too faint to be seen as an edge.
+    assert ring_light(0, 12, 1.0) <= 0.2 && ring_light(11, 12, 1.0) < 0.001 && ring_light(0, 12, 0.0) == 0.0
+}
+
+test "scanlines cover the window and nothing below it" {
+    for h in [0.0f32, 1.0, 2.9, 3.0, 820.0, 2160.0] { assert scan_count(h).to_f32() * SCAN_STEP <= h && scan_count(h).to_f32() * SCAN_STEP > h - SCAN_STEP - 0.01 }
+}
+
+test "effects are tried in the palette before they are kept" {
+    let f = sample_frame(1360.0, 1)
+    f.settings.effects = exon.settings.Effects { scanlines: 0.0, glow: 0.5 }
+    assert f.effects() == f.settings.effects
+    let c = palette(f, "scanlines")
+    assert c.note(.Turn { dial: .Scanlines }, f) == "off"
+    c.turn(true)
+    f.commands = .Some(c)
+    assert f.effects().scanlines == 0.05 && f.effects().glow == 0.5
+    f.commands = .None
+    assert f.effects().scanlines == 0.0
+}

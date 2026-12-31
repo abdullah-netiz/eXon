@@ -95,14 +95,14 @@ pub fn pop_button(r: ui.Rect) -> ui.Rect { ui.Rect.new(r.x + r.w - 16.0, r.y + 3
 pub fn draw_panel(f: Frame, panel: exon.settings.Panel, r: ui.Rect, out: bool, mut v: ui.View<Msg>) {
     let p = f.palette
     let note = panel_note(f, panel)
-    heading(mut v, p, r, panel.title(), note, out)
+    heading(f, mut v, r, panel.title(), note, out)
     let body = ui.Rect.new(r.x, r.y + HEAD, r.w, std.f32.max(r.h - HEAD, 1.0))
     match panel {
         .System => {
             let size = std.f32.min(r.w * 0.1466, (r.h - 24.0) / 1.2)
-            label(mut v, r.x, r.y + 22.0, r.w, f.clock, size, p.text, .Center)
+            lit_label(f, mut v, r.x, r.y + 22.0, r.w, f.clock, size, p.text, .Center)
         }
-        .Processor => graph(mut v, p, ui.Rect.new(body.x, body.y, body.w, body.h - 4.0), f.vitals.cpu_history, 1.0, p.accent)
+        .Processor => graph(f, mut v, ui.Rect.new(body.x, body.y, body.w, body.h - 4.0), f.vitals.cpu_history, 1.0, p.accent)
         .Memory => memory(f, body, mut v)
         .Disk => pair(mut v, p, body.x, body.y, body.w, "READ", "WRITE", f.vitals.disk)
         .Processes => processes(f, body, mut v)
@@ -159,8 +159,8 @@ priv fn network(f: Frame, r: ui.Rect, mut v: ui.View<Msg>) {
     let top = f.vitals.outbound_history.peak(f.vitals.inbound_history.peak(10_240.0))
     let room = std.f32.max(r.h - 64.0, 10.0)
     let down = room * 0.6
-    graph(mut v, p, ui.Rect.new(r.x, r.y + 38.0, r.w, down), f.vitals.inbound_history, top, p.accent)
-    graph(mut v, p, ui.Rect.new(r.x, r.y + 42.0 + down, r.w, room - down), f.vitals.outbound_history, top, p.text_dim)
+    graph(f, mut v, ui.Rect.new(r.x, r.y + 38.0, r.w, down), f.vitals.inbound_history, top, p.accent)
+    graph(f, mut v, ui.Rect.new(r.x, r.y + 42.0 + down, r.w, room - down), f.vitals.outbound_history, top, p.text_dim)
     label(mut v, r.x, r.y + room + 46.0, r.w, "peak ${exon.telemetry.bytes_text(top.to_u64())}/s", TINY, p.text_faint, .Right)
 }
 
