@@ -45,6 +45,9 @@ if "assistant" in sys.argv:
     w(O+"/history/exon/session.json",json.dumps({"version":1,"active":0,"tabs":[tab("shop/api")],"workspace":"shop","others":[{"name":"main","active":0,"tabs":[tab("ask")]},{"name":"blog","active":0,"tabs":[tab("blog")]}]}))
     shot("history",9000,"--boot","off","--resume","--search","npm",state=O+"/history").wait()
     if "history" in sys.argv: sys.exit()
+    # One notice has settled and the next is still breaking out of the noise.
+    shot("notices",4500,"--boot","off","--type","clear; exon notify 'Claude Code' 'Claude needs your permission: Bash'; sleep 2.75; exon notify 'Backup' 'is done, nothing went missing'").wait()
+    if "notices" in sys.argv: sys.exit()
     shot("assistant",26000,"--boot","off","--resume",state=help).wait(); sys.exit()
 time.sleep(.5); x("key","starter"); x("server","add","web01","me@10.77.0.2","--about","Shop front end"); x("server","add","backup","me@10.77.0.9"); x("server","add","db01","me@10.77.0.2:3306")
 x("case","new","shop","--allow","*.shop.example","--allow","10.77.0.0/24","--exclude","pay.shop.example","--until","30d","--permission","Statement of work, signed by J. Doe","--about","Web shop")
