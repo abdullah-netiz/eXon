@@ -5,6 +5,7 @@ Package {
     version: "0.1.0"
     entry: "exon.window.main"
     deps: [
+        Dep { name: "exon.assistant", caps: [] }
         Dep { name: "exon.boot", caps: [] }
         Dep { name: "exon.commands", caps: [] }
         Dep { name: "exon.keywords", caps: [] }

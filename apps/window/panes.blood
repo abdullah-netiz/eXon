@@ -132,7 +132,7 @@ priv fn return_to_tab(mut app: App, pane: u64, tab: u64) {
 }
 
 /// Ends a pane wherever it is shown.
-priv fn close_pane(mut app: App, shells: view Shells, id: u64, now: u64) needs { ui.WindowHost } {
+priv fn close_pane(mut app: App, shells: view Shells, id: u64, now: u64) needs { ui.WindowHost, std.sys.Fs } {
     let .Some(i) = app.frame.pane_index(id) else { return }
     shells_push_cmd(shells.shared, shells.waker, .Remove { shell_id: id })
     let w = surface_of(app, id)
@@ -148,6 +148,7 @@ priv fn close_pane(mut app: App, shells: view Shells, id: u64, now: u64) needs {
         for k in 1..app.windows.len() {
             if app.windows[k].look.shows is .Pane(_) {
                 put_back(mut app, shells, k, now)
+                close_assistant(mut app, shells, id, now)
                 return
             }
         }
@@ -155,6 +156,7 @@ priv fn close_pane(mut app: App, shells: view Shells, id: u64, now: u64) needs {
         return
     }
     sync_layout(mut app, shells, now)
+    close_assistant(mut app, shells, id, now)
 }
 
 priv fn select_tab(mut app: App, shells: view Shells, i: u64, now: u64) needs { ui.WindowHost } {
@@ -190,7 +192,7 @@ priv fn send(shells: view Shells, id: u64, move bytes: std.bytes.Bytes) {
     if !bytes.is_empty() { shells_push_cmd(shells.shared, shells.waker, .Send { shell_id: id, bytes: move bytes }) }
 }
 
-priv fn apply_shell_events(mut app: App, shells: view Shells, now: u64) needs { ui.WindowHost } {
+priv fn apply_shell_events(mut app: App, shells: view Shells, now: u64) needs { ui.WindowHost, std.sys.Fs } {
     for ev in move shells_drain_events(shells.shared, shells.waker) {
         match move ev {
             .Output { shell_id, bytes } => {
@@ -232,11 +234,13 @@ pub fn ending(launch: Launch, status: pty.ExitStatus) -> str {
 /// status of the last command, so for a shell that got going it says nothing. `ssh` does the same
 /// for the shell at the other end, and keeps 255 for trouble of its own.
 pub fn ended_normally(p: Pane, status: pty.ExitStatus, now: u64) -> bool {
+    if p.launch is .Program(_) && status is .Signaled(2) { return true }
     let .Exited(code) = status else { return false }
     match p.launch {
         .Shell => now - std.num.min(p.started_ns, now) >= SHELL_SETTLED_NS
         .Server(_) => code != 255
-        .Program(_) => false
+        // Ctrl+C is a way to leave, not trouble.
+        .Program(_) => code == 130
     }
 }
 

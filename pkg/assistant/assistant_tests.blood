@@ -78,8 +78,8 @@ test "an answer looks the same however it arrives" {
 
 test "words are never cut in a narrow pane" {
     let (text, _) = shown(30, ["The quick brown fox jumps over the lazy dog and runs away.\n- a list entry that is longer than one line"])
-    for line in text.lines() { assert exon.page.width(line) <= 30 }
-    assert text.contains("\n    ") && text.replace("\n", " ").replace("   ", " ").replace("  ", " ").contains("lazy dog and runs away.")
+    for line in text.lines() { assert exon.page.width(line) <= 30 && !line.ends_with(" ") }
+    assert text.contains("\n    ") && text.replace("\n", " ").replace("    ", " ").replace("   ", " ").replace("  ", " ").contains("lazy dog and runs away.")
 }
 
 test "an answer can't reach the terminal's controls" {

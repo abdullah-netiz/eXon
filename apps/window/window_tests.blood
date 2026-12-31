@@ -415,3 +415,55 @@ test "a click on the research panel is found, its button first" {
         assert f.spot_at(s.rect.x + s.rect.w - 5.0, s.rect.y + 8.0) is .PopOut(_)
     }
 }
+
+/// A pane that has shown `text`, as a shell with EXON's hook sends it.
+priv fn shown_pane(text: str) -> Pane {
+    let p = pane(1, "/home/me/work")
+    let actions: Vec<ui.terminal.PaneAction> = []
+    p.state.feed(text, 0, mut actions)
+    p
+}
+
+priv const PROMPT: str = "\x1b]133;A\x07$$ \x1b]133;B\x07"
+
+test "the last command is found with its output and status" {
+    let text = "${PROMPT}ls\r\n\x1b]133;C\x07old\r\n\x1b]133;D;0\x07${PROMPT}make all\r\n\x1b]133;C\x07one\r\ntwo\r\n\x1b]133;D;2\x07${PROMPT}half typed"
+    let p = shown_pane(text)
+    assert last_moment(mut p, "/home/me") == exon.assistant.Moment { command: "make all", output: "one\ntwo", status: .Some(2), folder: "~/work" }
+    // Asking must not change what the person has selected.
+    assert p.state.term.selection() is .None
+}
+
+test "a command that still runs, or printed nothing, is found too" {
+    let running = shown_pane("${PROMPT}ping x\r\n\x1b]133;C\x07one\r\ntwo")
+    let m = last_moment(mut running, "/home/me")
+    assert m.command == "ping x" && m.output.trim() == "one\ntwo" && m.status is .None
+    let quiet = shown_pane("${PROMPT}true\r\n\x1b]133;C\x07\x1b]133;D;0\x07$PROMPT")
+    assert last_moment(mut quiet, "/home/me") == exon.assistant.Moment { command: "true", output: "", status: .Some(0), folder: "~/work" }
+}
+
+test "long commands and lines come back in one piece" {
+    let long = "echo ${"x".repeat(200)}"
+    let p = shown_pane("$PROMPT$long\r\n\x1b]133;C\x07${"y".repeat(100)}\r\n\x1b]133;D;0\x07$PROMPT")
+    let m = last_moment(mut p, "/home/me")
+    assert m.command == long && m.output == "y".repeat(100)
+}
+
+test "without marks the assistant sees the screen" {
+    let p = shown_pane("dash$$ foo\r\nfoo: not found\r\n")
+    let m = last_moment(mut p, "/home/me")
+    assert m.command == "" && m.output.contains("foo: not found") && m.status is .None
+}
+
+test "a picked command can't press Enter by itself" {
+    assert picked("ls -la\nrm -rf x\n") == "ls -la" && picked("a\x1b[201~\rb") == "a[201~b" && picked("x".repeat(3_000)) == ""
+}
+
+test "editors and conversations are not part of a session" {
+    let f = split_frame()
+    f.panes[1].launch = .Program { args: ["exon", "ask"] }
+    assert f.session().tabs[0].nodes.len() == 3
+    f.panes[2].launch = .Program { args: ["exon", "ask"] }
+    f.panes[0].launch = .Program { args: ["exon", "ask"] }
+    assert f.session().tabs.is_empty() && f.session().active == 0
+}

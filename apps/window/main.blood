@@ -35,6 +35,8 @@ priv struct App {
     dragging: Option<exon.layout.Divider> = .None
     /// The pane the mouse button went down in, which gets the pointer until it is released.
     grabbed: Option<u64> = .None
+    /// Conversations with the assistant.
+    asking: Vec<Asking>
     keeper: Option<Keeper> = .None
     /// The arrangement may differ from what `keeper` last wrote.
     remember: bool = false
@@ -194,7 +196,7 @@ priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.Windo
             home: home.dir.clone(), keywords: [], servers: [], seen: [], research: CaseView.none(), panels: settings.show_panels, popped: [], boot: boot.frame(now)
             problem: problem_line(problems), hint: palette_hint(settings.keys), commands: .None, settings
         }
-        windows: [main], home, boot, offscreen
+        windows: [main], home, boot, offscreen, asking: []
     }
 }
 
@@ -241,6 +243,7 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
         listen(mut app, shells, mut events, mut ime)
     }
     remember(mut app, std.sys.Clock.now(), true)
+    for q in app.asking { forget(q) }
     0
 }
 

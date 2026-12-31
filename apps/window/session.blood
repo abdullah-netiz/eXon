@@ -35,13 +35,28 @@ pub struct Session {
 
 /// Popped-out terminals are saved as tabs, after the others.
 pub fn Frame.session(f: Frame) -> Session {
-    let tabs = [f.saved_tab(t.tree) for t in f.tabs]
+    let tabs: Vec<SavedTab> = []
+    let active: u64 = 0
+    for i in 0..f.tabs.len() {
+        if i == f.active { active = tabs.len() }
+        if f.lasting(f.tabs[i].tree) is .Some(tree) { tabs.push(f.saved_tab(tree)) }
+    }
     for p in f.panes {
+        if p.launch is .Program(_) { continue }
         let in_tab = false
         for t in f.tabs { if t.tree.contains(p.id) { in_tab = true } }
         if !in_tab { tabs.push(f.saved_tab(exon.layout.Tree.new(p.id))) }
     }
-    Session { version: SESSION_VERSION, active: f.active, tabs }
+    Session { version: SESSION_VERSION, active: std.num.min(active, std.num.max(tabs.len(), 1) - 1), tabs }
+}
+
+/// A tab without its editors and conversations, which are over when EXON is. Nothing if that was all.
+priv fn Frame.lasting(f: Frame, tree: exon.layout.Tree) -> Option<exon.layout.Tree> {
+    let kept = tree.clone()
+    for id in tree.panes() {
+        if f.pane_index(id) is .Some(i) && f.panes[i].launch is .Program(_) && !kept.remove(id) { return .None }
+    }
+    .Some(kept)
 }
 
 priv fn Frame.saved_tab(f: Frame, tree: exon.layout.Tree) -> SavedTab {

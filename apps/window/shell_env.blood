@@ -32,6 +32,8 @@ pub struct Home {
     /// Where `exon` itself is, so that a pane finds it even if the folder is not on `PATH` yet.
     pub programs: str
     pub cases: str
+    /// For files that are gone when the person logs out, and that nobody else can see.
+    pub private_dir: str
 }
 
 pub fn locate_home() -> Home needs { std.sys.Env, std.sys.Process } {
@@ -46,6 +48,7 @@ pub fn locate_home() -> Home needs { std.sys.Env, std.sys.Process } {
         private: []
         keywords_bin: std.path.join(xdg("XDG_DATA_HOME", dir, ".local/share"), "exon/bin")
         programs: std.path.parent(std.sys.Process.self_path() ?? "") ?? "/usr/bin"
+        private_dir: xdg("XDG_RUNTIME_DIR", dir, ".local/state")
         cases: std.path.join(xdg("XDG_DATA_HOME", dir, ".local/share"), "exon/cases")
         dir
     }

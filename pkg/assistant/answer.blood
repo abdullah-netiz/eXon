@@ -24,8 +24,12 @@ pub struct Writer {
     priv block: Block
     /// The lines of a command that goes on after a backslash.
     priv partial: str
-    /// The last thing shown was an empty line.
-    priv gap: bool
+    /// Nothing was shown yet, or an empty line is due before what comes next. An answer thus never
+    /// ends in one.
+    priv first: bool
+    priv due: bool
+    /// A space is due before the next word, unless that starts a new line.
+    priv space: bool
 }
 
 @derive(Copy, Eq)
@@ -40,7 +44,7 @@ priv enum Block {
 pub fn Writer.new(columns: u64) -> Writer {
     Writer {
         commands: [], columns: std.num.clamp(columns, 24, 100), col: 0, hang: INDENT, word: "", line: "", started: false, bold: false, code: false, heading: false
-        star: false, block: .None, partial: "", gap: true
+        star: false, block: .None, partial: "", first: true, due: false, space: false
     }
 }
 
@@ -91,7 +95,7 @@ priv fn Writer.begin(mut w: Writer, head: str, digits: u64, mut out: Vec<exon.pa
     w.started = true
     w.line = ""
     w.hang = INDENT
-    w.gap = false
+    w.content(mut out)
     let rest = head.clone()
     if head.starts_with("#") && head.contains(" ") {
         w.heading = true
@@ -131,10 +135,7 @@ priv fn Writer.inline(mut w: Writer, c: u32, mut out: Vec<exon.page.Span>) {
     }
     if c == ' ' {
         w.flush(mut out)
-        if w.col > w.hang && w.col < w.columns {
-            out.push(exon.page.Span { ink: .Plain, text: " " })
-            w.col += 1
-        }
+        if w.col > w.hang { w.space = true }
         return
     }
     std.text.push_scalar(mut w.word, c)
@@ -147,10 +148,14 @@ priv fn Writer.flush(mut w: Writer, mut out: Vec<exon.page.Span>) {
     if w.col == 0 {
         out.push(exon.page.Span { ink: .Plain, text: " ".repeat(w.hang) })
         w.col = w.hang
-    } else if w.col + wide > w.columns && w.col > w.hang {
+    } else if w.col + wide + 1 > w.columns && w.col > w.hang {
         out.push(exon.page.Span { ink: .Plain, text: "\n${" ".repeat(w.hang)}" })
         w.col = w.hang
+    } else if w.space {
+        out.push(exon.page.Span { ink: .Plain, text: " " })
+        w.col += 1
     }
+    w.space = false
     out.push(exon.page.Span { ink: if w.code { .Good } else if w.bold || w.heading { .Strong } else { .Plain }, text: w.word.clone() })
     w.col += wide
     w.word = ""
@@ -163,10 +168,10 @@ priv fn Writer.end_line(mut w: Writer, mut out: Vec<exon.page.Span>) {
         if line.trim_start().starts_with("```") {
             if !w.partial.is_empty() { w.command(mut out) }
             w.block = .None
-            w.blank(mut out)
+            w.blank()
         } else if w.block is .Text {
+            w.content(mut out)
             out.push(exon.page.Span { ink: .Good, text: "    $line\n" })
-            w.gap = false
         } else { w.shell_line(line, mut out) }
         return
     }
@@ -175,11 +180,11 @@ priv fn Writer.end_line(mut w: Writer, mut out: Vec<exon.page.Span>) {
         if head.starts_with("```") {
             let kind = std.text.ascii_lower_str(head[3..head.len()].trim())
             w.block = if ["", "sh", "bash", "shell", "console", "zsh", "fish", "shellsession"].any({ k => k == kind }) { .Shell } else { .Text }
-            w.blank(mut out)
+            w.blank()
             return
         }
         if head.is_empty() {
-            w.blank(mut out)
+            w.blank()
             return
         }
         w.begin(head, 0, mut out)
@@ -191,17 +196,21 @@ priv fn Writer.end_line(mut w: Writer, mut out: Vec<exon.page.Span>) {
     w.flush(mut out)
     if w.col > 0 { out.push(exon.page.Span { ink: .Plain, text: "\n" }) }
     w.col = 0
+    w.space = false
     w.started = false
     w.heading = false
     w.bold = false
     w.code = false
 }
 
-/// At most one empty line in a row.
-priv fn Writer.blank(mut w: Writer, mut out: Vec<exon.page.Span>) {
-    if w.gap { return }
-    out.push(exon.page.Span { ink: .Plain, text: "\n" })
-    w.gap = true
+/// Asks for an empty line before whatever comes next.
+priv fn Writer.blank(mut w: Writer) { if !w.first { w.due = true } }
+
+/// To be called before something is shown.
+priv fn Writer.content(mut w: Writer, mut out: Vec<exon.page.Span>) {
+    if w.due { out.push(exon.page.Span { ink: .Plain, text: "\n" }) }
+    w.due = false
+    w.first = false
 }
 
 priv fn Writer.shell_line(mut w: Writer, line: str, mut out: Vec<exon.page.Span>) {
@@ -209,8 +218,8 @@ priv fn Writer.shell_line(mut w: Writer, line: str, mut out: Vec<exon.page.Span>
     if w.partial.is_empty() {
         if text.is_empty() { return }
         if text.starts_with("#") {
+            w.content(mut out)
             out.push(exon.page.Span { ink: .Faint, text: "     $text\n" })
-            w.gap = false
             return
         }
         // Copied with its prompt.
@@ -230,7 +239,7 @@ priv fn Writer.command(mut w: Writer, mut out: Vec<exon.page.Span>) {
     w.partial = ""
     if command.is_empty() { return }
     w.commands.push(command.clone())
-    w.gap = false
+    w.content(mut out)
     out.push(exon.page.Span { ink: .Strong, text: "  ${w.commands.len()}  " })
     out.push(exon.page.Span { ink: .Good, text: "$command\n" })
     if risk(command) is .Some(why) { out.push(exon.page.Span { ink: .Bad, text: "     look twice: $why\n" }) }
