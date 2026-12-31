@@ -59,11 +59,20 @@ jobs:
           path: build/download
       - run: tools/try-download.sh ${{ matrix.system }}
 
-  # Uses the downloaded program with real keys and clicks.
+  # Uses the downloaded program with real keys and clicks. The processor does the graphics here, so each
+  # machine runs one test at a time.
   live:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: 1, tests: splits popouts resume palette }
+          - { part: 2, tests: servers case sound assistant }
+          - { part: 3, tests: history workspaces notices links }
+          - { part: 4, tests: ask research-rest research-scans wayland }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,7 +86,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends mutter xwayland imagemagick openssh-server python3-gi dbus \
             libxtst6 libxkbcommon0 libxcb-randr0 libharfbuzz0b libfontconfig1 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
-            iproute2 bind9-dnsutils nmap tcpdump whois file libnotify-bin xdg-utils
+            iproute2 bind9-dnsutils nmap tcpdump whois file libnotify-bin xdg-utils wireshark-common
           # The research tests make a private network, which Ubuntu lets no ordinary user do.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Use EXON
@@ -85,11 +94,11 @@ jobs:
           tar -xzf build/download/exon-linux-x86_64.tar.gz -C build
           export SHELL=/bin/bash TMPDIR=$PWD/build/live XDG_RUNTIME_DIR=$PWD/build/run
           mkdir -m 700 "$TMPDIR" "$XDG_RUNTIME_DIR"
-          tools/live/run.sh build/exon-linux-x86_64/exon-window
+          tools/live/run.sh build/exon-linux-x86_64/exon-window ${{ matrix.tests }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: live-tests
+          name: live-tests-${{ matrix.part }}
           path: |
             build/live/**/*.txt
             build/live/**/*.png
