@@ -1,0 +1,10 @@
+/// `exon.telemetry`: turns the text of `/proc` and `/sys` files into readings. Pure: the window
+/// reads the files, so every parser is tested on captured text.
+Package {
+    name: "exon.telemetry"
+    caps: []
+    batches: [
+        Batch { name: "exon.telemetry", include: ["pkg/telemetry/*.blood"], exclude: ["pkg/telemetry/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/telemetry/*_tests.blood"] }
+    ]
+}

@@ -1,0 +1,73 @@
+namespace exon.telemetry
+
+// The samples below were captured on Fedora 44; interface names and addresses are made up.
+priv const STAT: str = "cpu  6148131 254351 2156064 57398946 69242 514232 258415 0 0 0\ncpu0 1539419 59901 538258 14322853 16984 162396 56739 0 0 0\n"
+priv const MEMINFO: str = "MemTotal:        7749744 kB\nMemFree:          879144 kB\nMemAvailable:    4508836 kB\nSwapTotal:       7749628 kB\nSwapFree:        5643212 kB\n"
+priv const DISKSTATS: str = " 259       0 nvme0n1 2460774 256994 157984024 5812150 4542682 172391 155933930 18682329 0 936766 24786255 69796 0 589611296 212155 89771 79618\n 259       1 nvme0n1p1 427 401 10022 150 3 0 10 0 0 40 150 0 0 0 0 0 0\n 259       2 nvme0n1p2 335 9 9938 34 45 144 1424 48 0 61 82 0 0 0 0 0 0\n 259       3 nvme0n1p3 2459915 256584 157961328 5811952 4542631 172247 155932496 18682280 1 1167362 24706389 69796 0 589611296 212155 0 0\n 251       0 zram0 11462540 0 91703448 135944 17733468 0 141904536 353568 0 483809 489512 0 0 0 0 0 0\n"
+priv const ROUTE: str = "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\ntun0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\nwlan0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\n"
+priv const NET_DEV: str = "Inter-|   Receive  |  Transmit\n face |bytes packets\n    lo: 9 1 0 0 0 0 0 0 9 1 0 0 0 0 0 0\n wlan0: 5000 10 0 0 0 0 0 0 700 5 0 0 0 0 0 0\n"
+
+test "cpu totals match the captured line" {
+    assert parse_cpu(STAT) == .Some(CpuTicks { busy: 9331193, total: 66799381 })
+    assert parse_cpu("garbage") is .None
+    assert parse_cpu("cpu  1 2 x 4 5 6 7 8\n") is .None
+}
+
+test "cpu usage is the busy share between readings" {
+    let a = CpuTicks { busy: 100, total: 1_000 }
+    assert cpu_usage(a, CpuTicks { busy: 150, total: 1_100 }) == 0.5
+    assert cpu_usage(a, a) == 0.0
+    assert cpu_usage(CpuTicks { busy: 9, total: 9 }, a) <= 1.0
+    assert cpu_usage(a, CpuTicks { busy: 0, total: 1_100 }) == 0.0
+}
+
+test "memory fields are read by name" {
+    assert parse_memory(MEMINFO) == .Some(Memory { total_kb: 7749744, available_kb: 4508836, swap_total_kb: 7749628, swap_free_kb: 5643212 })
+    assert parse_memory("MemTotal: 5 kB\n") is .None
+}
+
+test "whole disks are counted once" {
+    assert parse_disks(DISKSTATS) == .Some(Traffic { inbound: 80887820288, outbound: 79838172160 })
+    assert parse_disks("") is .None
+    for name in ["sda", "vdb", "nvme1n1", "mmcblk0"] { assert is_whole_disk(name) }
+    for name in ["sda1", "nvme0n1p3", "mmcblk0p1", "loop0", "zram0", "dm-0"] { assert !is_whole_disk(name) }
+}
+
+test "traffic follows the default route" {
+    assert parse_default_interface(ROUTE) == .Some("wlan0")
+    assert parse_default_interface("Iface\n") is .None
+    assert parse_traffic(NET_DEV, "wlan0") == .Some(Traffic { inbound: 5000, outbound: 700 })
+    assert parse_traffic(NET_DEV, "eth9") is .None
+}
+
+test "process names may hold spaces and parentheses" {
+    let line = "42 (tmux: (x) y) S 1 42 42 0 -1 4194304 1 2 3 4 70 30 0 0 20 0 1 0 100 5000 256 1844\n"
+    assert parse_process(line) == .Some(ProcessTicks { pid: 42, name: "tmux: (x) y", ticks: 100, rss_pages: 256 })
+    assert parse_process("") is .None
+    assert parse_process(")(") is .None
+}
+
+test "sizes keep to three digits" {
+    assert bytes_text(0) == "0 B"
+    assert bytes_text(999) == "999 B"
+    assert bytes_text(1_000) == "0.9 KB"
+    assert bytes_text(1_536) == "1.5 KB"
+    assert bytes_text(83_886_080) == "80 MB"
+}
+
+test "uptime reads as a clock" {
+    assert parse_uptime("195827.51 700000.00\n") == .Some(195_827)
+    assert uptime_text(195_827) == "2d 06:23"
+    assert uptime_text(3_671) == "01:01:11"
+}
+
+test "history keeps the newest minute" {
+    let h = History.new()
+    assert h.last() is .None
+    for i in 0..75u64 { h.push(i.to_f32()) }
+    assert h.len() == HISTORY
+    assert h.at(0) == 15.0
+    assert h.last() == .Some(74.0)
+    assert h.peak(100.0) == 100.0
+    assert h.peak(1.0) == 74.0
+}

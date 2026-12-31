@@ -1,0 +1,26 @@
+/// The last minute of a reading, for graphs.
+namespace exon.telemetry
+
+pub const HISTORY: u64 = 60
+
+pub struct History { priv values: Vec<f32> }
+
+pub fn History.new() -> History { History { values: [] } }
+
+pub fn History.push(mut h: History, v: f32) {
+    if h.values.len() >= HISTORY { let _ = h.values.try_remove(0) }
+    h.values.push(v)
+}
+
+pub fn History.len(h: History) -> u64 { h.values.len() }
+
+pub fn History.at(h: History, i: u64) -> f32 { h.values[i] }
+
+pub fn History.last(h: History) -> Option<f32> { if h.values.is_empty() { .None } else { .Some(h.values[h.values.len() - 1]) } }
+
+/// The largest value, or `floor` if every value is smaller, so a quiet graph stays flat.
+pub fn History.peak(h: History, floor: f32) -> f32 {
+    let top = floor
+    for v in h.values { if v > top { top = v } }
+    top
+}
