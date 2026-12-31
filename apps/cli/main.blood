@@ -27,6 +27,7 @@ pub fn dispatch(args: [str]) -> u8
         "run" => return run(args[1..args.len()])?
         "key" | "keys" => return key(args[1..args.len()])?
         "server" | "servers" => return server(args[1..args.len()])?
+        "ask" => return ask_command(args[1..args.len()])?
         "case" | "cases" => return case_command(args[1..args.len()])?
         "dns" => return dns(args[1..args.len()])?
         "http" => return http(args[1..args.len()])?

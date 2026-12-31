@@ -39,7 +39,7 @@ test "shift belongs to a symbol but counts with a letter" {
 }
 
 test "a chosen key replaces the usual one" {
-    let free = Chord.parse("ctrl+shift+e")?
+    let free = Chord.parse("ctrl+shift+g")?
     let (map, problems) = Keymap.new([KeyChoice { action: .SplitRight, chord: .Some(free) }, KeyChoice { action: .Zoom, chord: .None }])
     assert problems.is_empty()
     assert map.find(free) == .Some(.SplitRight) && map.find(Chord.parse("ctrl+shift+r")?) is .None

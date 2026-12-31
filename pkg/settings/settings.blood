@@ -19,6 +19,15 @@ pub struct Effects {
 }
 
 @derive(Eq, Show)
+pub struct Assistant {
+    pub provider: exon.assistant.Provider
+    /// Empty means whatever the provider would use.
+    pub model: str
+    /// The program and its arguments, for the provider `command`.
+    pub command: Vec<str>
+}
+
+@derive(Eq, Show)
 pub struct Settings {
     pub colors: exon.theme.Colors
     pub effects: Effects
@@ -30,13 +39,14 @@ pub struct Settings {
     /// Whether the side panels are open when EXON starts.
     pub show_panels: bool
     pub docks: Docks
+    pub assistant: Assistant
     pub keys: exon.commands.Keymap
 }
 
 pub fn Settings.usual() -> Settings {
     Settings {
         colors: exon.theme.Colors {}, effects: Effects {}, startup: .Glitch, font_size: USUAL_FONT, cursor_blink: true, scrollback: 10_000
-        show_panels: true, docks: Docks.usual(), keys: exon.commands.Keymap.usual()
+        show_panels: true, docks: Docks.usual(), assistant: Assistant { provider: .ClaudeCode, model: "", command: [] }, keys: exon.commands.Keymap.usual()
     }
 }
 
@@ -57,7 +67,7 @@ pub fn read(text: str) -> Loaded {
     let .Table(entries) = doc else { return out }
     for e in entries {
         match e.key {
-            "colors" | "effects" | "text" | "panels" | "keys" => {
+            "colors" | "effects" | "text" | "panels" | "assistant" | "keys" => {
                 let .Table(fields) = e.value else {
                     out.problems.push("${e.key}: expected a [${e.key}] section")
                     continue
@@ -112,6 +122,17 @@ priv fn apply(mut s: Settings, path: str, v: toml.Value) fails { Wrong } {
             let list = panels_of(v)?
             for p in list { s.docks = s.docks.without(p) }
             s.docks.right = move list
+        }
+        "assistant.provider" => {
+            let .Some(p) = exon.assistant.Provider.from_name(text_of(v)?) else { fail Wrong { message: "use claude-code, command or off" } }
+            s.assistant.provider = p
+        }
+        "assistant.model" => s.assistant.model = text_of(v)?
+        "assistant.command" => {
+            let .Array(items) = v else { fail Wrong { message: "use a list, for example [\"ollama\", \"run\", \"llama3.2\"]" } }
+            let words: Vec<str> = []
+            for item in items { words.push(text_of(item)?) }
+            s.assistant.command = words
         }
         _ => fail Wrong { message: "there is no such setting" }
     }
@@ -252,6 +273,11 @@ show = true                 # open when EXON starts
 # Any of: system, cpu, memory, disk, processes, network, research, servers, keywords. Leave one out to hide it.
 left = ["system", "cpu", "memory", "disk", "processes"]
 right = ["network", "research", "servers", "keywords"]
+
+[assistant]
+provider = "claude-code"    # claude-code (installed and signed in here), command or off
+# model = "sonnet"          # the provider picks one if you don't
+# command = ["ollama", "run", "llama3.2"]    # for "command": reads the question, prints the answer
 
 [keys]
 # Remove the # to change a key. An empty "" means no key.

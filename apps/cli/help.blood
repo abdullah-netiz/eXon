@@ -4,6 +4,9 @@ namespace exon.cli
 priv const OVERVIEW: str = """
 EXON's command line. `exon help WORD` says more about each.
 
+  The assistant
+    ask         ask about anything at the prompt, or explain what another program printed
+
   Your own commands
     key         list, add and change your keywords
     run         run a keyword by name
@@ -27,8 +30,8 @@ EXON's command line. `exon help WORD` says more about each.
 """
 
 /// Each page with the words that lead to it.
-priv const PAGES: [(str, str); 6] = [
-    ("key keys run", KEY_HELP), ("server servers", SERVER_HELP), ("settings autostart", SETTINGS_HELP), ("case cases", CASE_HELP)
+priv const PAGES: [(str, str); 7] = [
+    ("ask assistant", ASK_HELP), ("key keys run", KEY_HELP), ("server servers", SERVER_HELP), ("settings autostart", SETTINGS_HELP), ("case cases", CASE_HELP)
     ("dns http ports discover packets hash logs research", RESEARCH_HELP), ("finding findings report", FINDING_HELP)
 ]
 
@@ -37,6 +40,24 @@ pub fn help_on(word: str) -> str fails { Refusal } {
     for (words, page) in PAGES { if words.split(" ").contains(word) { return page.trim() } }
     fail Refusal { message: "there is no help on `$word`. Try `exon help`." }
 }
+
+priv const ASK_HELP: str = """
+The assistant. It answers questions about the terminal, explains errors, and suggests commands.
+
+  exon ask                           start a conversation
+  exon ask how do I find big files   ask right away
+  make 2>&1 | exon ask why           ask about what a program prints
+      --yes                            send without asking first
+      --show                           print what would be sent, and send nothing
+
+In EXON, Ctrl+Shift+E explains the last command, and Ctrl+Shift+A asks anything about it.
+
+It can't see your files or run anything. Passwords and keys are masked before a program's output is
+sent, and you can read all of it first. A command that it suggests only runs after you pick it.
+
+It uses Claude Code, as you are signed in there. `exon settings` can name another program under
+[assistant], or turn it off.
+"""
 
 priv const KEY_HELP: str = """
 Keywords: your own words for the commands you run.

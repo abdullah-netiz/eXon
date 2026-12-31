@@ -1,0 +1,269 @@
+/// Shows an answer while it is still being written: wrapped between words, with the commands in it
+/// numbered so that one can be picked.
+namespace exon.assistant
+
+priv const INDENT: u64 = 2
+
+pub struct Writer {
+    /// The commands so far, in the order of their numbers.
+    pub commands: Vec<str>
+    priv columns: u64
+    /// Where the line on screen ends, and where the next one will start.
+    priv col: u64
+    priv hang: u64
+    /// A word that isn't complete yet, and its role.
+    priv word: str
+    /// What came of the current line of the answer, while its start may still turn out to mean something.
+    priv line: str
+    priv started: bool
+    priv bold: bool
+    priv code: bool
+    priv heading: bool
+    /// Stars that may become `**`.
+    priv star: bool
+    priv block: Block
+    /// The lines of a command that goes on after a backslash.
+    priv partial: str
+    /// The last thing shown was an empty line.
+    priv gap: bool
+}
+
+@derive(Copy, Eq)
+priv enum Block {
+    None
+    /// Commands for a shell, which are offered.
+    Shell
+    /// Something else to show as it is.
+    Text
+}
+
+pub fn Writer.new(columns: u64) -> Writer {
+    Writer {
+        commands: [], columns: std.num.clamp(columns, 24, 100), col: 0, hang: INDENT, word: "", line: "", started: false, bold: false, code: false, heading: false
+        star: false, block: .None, partial: "", gap: true
+    }
+}
+
+/// Takes the next piece of the answer and gives what to print for it.
+pub fn Writer.push(mut w: Writer, text: str) -> Vec<exon.page.Span> {
+    let out: Vec<exon.page.Span> = []
+    for c in text.chars() {
+        if c == '\n' { w.end_line(mut out) } else if c == '\t' { w.take(' ', mut out) } else {
+            // Nothing that could move the cursor or hide text gets through, whoever wrote the answer.
+            let safe = exon.page.clean(std.text.from_scalar(c))
+            if !safe.is_empty() { w.take(c, mut out) }
+        }
+    }
+    out
+}
+
+/// Whatever is left when the answer ends.
+pub fn Writer.finish(mut w: Writer) -> Vec<exon.page.Span> {
+    let out: Vec<exon.page.Span> = []
+    if !w.line.is_empty() || w.started || w.col > 0 || !w.word.is_empty() { w.end_line(mut out) }
+    // An unfinished block still holds a command worth having.
+    if !w.partial.is_empty() { w.command(mut out) }
+    w.block = .None
+    out
+}
+
+priv fn Writer.take(mut w: Writer, c: u32, mut out: Vec<exon.page.Span>) {
+    if w.block is .Shell | .Text {
+        std.text.push_scalar(mut w.line, c)
+        return
+    }
+    if w.started {
+        w.inline(c, mut out)
+        return
+    }
+    std.text.push_scalar(mut w.line, c)
+    // The start of a line decides what the line is, so it waits until that is clear.
+    let head = w.line.trim_start()
+    if head.is_empty() || head == "#" || head == "##" || head == "###" || head == "####" || head == "-" || head == "*" || head == "`" || head == "``" || head.starts_with("```") { return }
+    let digits: u64 = 0
+    while digits < head.len() && std.text.is_ascii_digit(head.byte(digits)) { digits += 1 }
+    if digits > 0 && digits < 3 && (digits == head.len() || digits + 1 == head.len() && head.byte(digits) == '.') { return }
+    w.begin(head, digits, mut out)
+}
+
+/// Starts a line of text whose kind is now known.
+priv fn Writer.begin(mut w: Writer, head: str, digits: u64, mut out: Vec<exon.page.Span>) {
+    w.started = true
+    w.line = ""
+    w.hang = INDENT
+    w.gap = false
+    let rest = head.clone()
+    if head.starts_with("#") && head.contains(" ") {
+        w.heading = true
+        rest = head[(head.find(" ") ?? 0) + 1..head.len()].clone()
+    } else if head.starts_with("- ") || head.starts_with("* ") {
+        out.push(exon.page.Span { ink: .Faint, text: "  - " })
+        w.col = 4
+        w.hang = 4
+        rest = head[2..head.len()].clone()
+    } else if digits > 0 && head[digits..head.len()].starts_with(". ") {
+        out.push(exon.page.Span { ink: .Faint, text: "  ${head[0..digits + 1]} " })
+        w.col = digits + 4
+        w.hang = digits + 4
+        rest = head[digits + 2..head.len()].clone()
+    }
+    for c in rest.chars() { w.inline(c, mut out) }
+}
+
+/// Text inside a line, where `**` and backquotes change how it looks.
+priv fn Writer.inline(mut w: Writer, c: u32, mut out: Vec<exon.page.Span>) {
+    if c == '*' && !w.code {
+        if w.star {
+            w.star = false
+            w.flush(mut out)
+            w.bold = !w.bold
+        } else { w.star = true }
+        return
+    }
+    if w.star {
+        w.star = false
+        w.word.push("*")
+    }
+    if c == '`' {
+        w.flush(mut out)
+        w.code = !w.code
+        return
+    }
+    if c == ' ' {
+        w.flush(mut out)
+        if w.col > w.hang && w.col < w.columns {
+            out.push(exon.page.Span { ink: .Plain, text: " " })
+            w.col += 1
+        }
+        return
+    }
+    std.text.push_scalar(mut w.word, c)
+}
+
+/// Prints the word that is complete, on a new line if this one has no room for it.
+priv fn Writer.flush(mut w: Writer, mut out: Vec<exon.page.Span>) {
+    if w.word.is_empty() { return }
+    let wide = exon.page.width(w.word)
+    if w.col == 0 {
+        out.push(exon.page.Span { ink: .Plain, text: " ".repeat(w.hang) })
+        w.col = w.hang
+    } else if w.col + wide > w.columns && w.col > w.hang {
+        out.push(exon.page.Span { ink: .Plain, text: "\n${" ".repeat(w.hang)}" })
+        w.col = w.hang
+    }
+    out.push(exon.page.Span { ink: if w.code { .Good } else if w.bold || w.heading { .Strong } else { .Plain }, text: w.word.clone() })
+    w.col += wide
+    w.word = ""
+}
+
+priv fn Writer.end_line(mut w: Writer, mut out: Vec<exon.page.Span>) {
+    let line = w.line.clone()
+    w.line = ""
+    if w.block is .Shell | .Text {
+        if line.trim_start().starts_with("```") {
+            if !w.partial.is_empty() { w.command(mut out) }
+            w.block = .None
+            w.blank(mut out)
+        } else if w.block is .Text {
+            out.push(exon.page.Span { ink: .Good, text: "    $line\n" })
+            w.gap = false
+        } else { w.shell_line(line, mut out) }
+        return
+    }
+    if !w.started {
+        let head = line.trim()
+        if head.starts_with("```") {
+            let kind = std.text.ascii_lower_str(head[3..head.len()].trim())
+            w.block = if ["", "sh", "bash", "shell", "console", "zsh", "fish", "shellsession"].any({ k => k == kind }) { .Shell } else { .Text }
+            w.blank(mut out)
+            return
+        }
+        if head.is_empty() {
+            w.blank(mut out)
+            return
+        }
+        w.begin(head, 0, mut out)
+    }
+    if w.star {
+        w.star = false
+        w.word.push("*")
+    }
+    w.flush(mut out)
+    if w.col > 0 { out.push(exon.page.Span { ink: .Plain, text: "\n" }) }
+    w.col = 0
+    w.started = false
+    w.heading = false
+    w.bold = false
+    w.code = false
+}
+
+/// At most one empty line in a row.
+priv fn Writer.blank(mut w: Writer, mut out: Vec<exon.page.Span>) {
+    if w.gap { return }
+    out.push(exon.page.Span { ink: .Plain, text: "\n" })
+    w.gap = true
+}
+
+priv fn Writer.shell_line(mut w: Writer, line: str, mut out: Vec<exon.page.Span>) {
+    let text = line.trim()
+    if w.partial.is_empty() {
+        if text.is_empty() { return }
+        if text.starts_with("#") {
+            out.push(exon.page.Span { ink: .Faint, text: "     $text\n" })
+            w.gap = false
+            return
+        }
+        // Copied with its prompt.
+        if text.starts_with("$$ ") { text = text[2..text.len()].trim() }
+    }
+    if text.ends_with("\\") {
+        w.partial = "${w.partial}${text[0..text.len() - 1].trim()} "
+        return
+    }
+    w.partial = "${w.partial}$text"
+    w.command(mut out)
+}
+
+/// Shows a complete command with its number, and what to watch out for.
+priv fn Writer.command(mut w: Writer, mut out: Vec<exon.page.Span>) {
+    let command = w.partial.trim()
+    w.partial = ""
+    if command.is_empty() { return }
+    w.commands.push(command.clone())
+    w.gap = false
+    out.push(exon.page.Span { ink: .Strong, text: "  ${w.commands.len()}  " })
+    out.push(exon.page.Span { ink: .Good, text: "$command\n" })
+    if risk(command) is .Some(why) { out.push(exon.page.Span { ink: .Bad, text: "     look twice: $why\n" }) }
+}
+
+/// Parts of commands that can do harm, with what they do.
+priv const RISKS: [(str, str); 22] = [
+    ("rm -rf", "it deletes folders without asking"), ("rm -fr", "it deletes folders without asking"), ("rm -r", "it deletes folders"), ("mkfs", "it erases a disk"), (" of=/dev/", "it writes over a disk")
+    ("wipefs", "it erases a disk"), ("> /dev/sd", "it writes over a disk"), ("> /dev/nvme", "it writes over a disk"), ("shred ", "it destroys files for good"), ("git reset --hard", "it throws away changes you haven't committed")
+    ("git clean", "it deletes files Git doesn't know"), ("push --force", "it replaces history that others may use"), ("push -f", "it replaces history that others may use"), ("chmod -r 777", "it lets everyone change those files"), ("chmod 777", "it lets everyone change the file")
+    ("chown -r", "it changes who owns every file below"), ("docker system prune", "it deletes stopped containers and their data"), ("drop table", "it deletes data"), ("drop database", "it deletes data"), ("-delete", "it deletes every file it finds")
+    ("setenforce 0", "it switches a protection off"), ("disable firewalld", "it switches the firewall off")
+]
+
+/// Why a command deserves a second look, if it does. Not finding a reason is no promise.
+pub fn risk(command: str) -> Option<str> {
+    let c = std.text.ascii_lower_str(command)
+    for (part, why) in RISKS { if c.contains(part) { return .Some(why.clone()) } }
+    if (c.contains("curl ") || c.contains("wget ")) && (c.contains("| sh") || c.contains("| bash") || c.contains("| sudo") || c.contains("|sh") || c.contains("|bash")) {
+        return .Some("it runs a program straight from the internet")
+    }
+    .None
+}
+
+/// What the person has to fill in first, such as `<PID>`.
+pub fn blank_in(command: str) -> Option<str> {
+    let open = command.find("<") ?? command.len()
+    if open == command.len() { return .None }
+    let rest = command[open + 1..command.len()].clone()
+    let close = rest.find(">") ?? 0
+    if close == 0 || close > 40 { return .None }
+    let name = rest[0..close].clone()
+    // `<(sort a)`, `< file > other` and the like belong to the shell.
+    for i in 0..name.len() { if !(std.text.is_ascii_alnum(name.byte(i)) || name.byte(i) == '-' || name.byte(i) == '_') { return .None } }
+    .Some("<$name>")
+}

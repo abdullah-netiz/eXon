@@ -4,6 +4,7 @@ Package {
     name: "exon.settings"
     caps: []
     deps: [
+        Dep { name: "exon.assistant", caps: [] }
         Dep { name: "exon.boot", caps: [] }
         Dep { name: "exon.commands", caps: [] }
         Dep { name: "exon.theme", caps: [] }

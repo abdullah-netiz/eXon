@@ -105,3 +105,11 @@ test "numbers are short and exact" {
     assert number(12.5) == "12.5" && number(1.0) == "1" && number(0.0) == "0" && number(-0.12) == "-0.12" && number(0.35) == "0.35"
     assert number(-0.001) == "0" && number(100.0) == "100"
 }
+
+test "the assistant can be another program, or nobody" {
+    let s = read("[assistant]\nprovider = \"command\"\ncommand = [\"ollama\", \"run\", \"x\"]\nmodel = \"m\"\n")
+    assert s.problems.is_empty() && s.settings.assistant == Assistant { provider: .Command, model: "m", command: ["ollama", "run", "x"] }
+    assert read("[assistant]\nprovider = \"off\"\n").settings.assistant.provider is .Off
+    assert read("[assistant]\nprovider = \"hal\"\n").problems == ["assistant.provider: use claude-code, command or off"]
+    assert read(template()).settings.assistant == Settings.usual().assistant
+}
