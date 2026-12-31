@@ -1,0 +1,77 @@
+/// 8-bit sRGB colors and the few operations a theme needs.
+namespace exon.theme
+
+@derive(Copy, Eq, Hash, Show)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+/// Builds a color from `0xRRGGBB`.
+pub fn Rgb.hex(v: u32) -> Rgb {
+    Rgb { r: ((v >> 16) & 255).to_u8(), g: ((v >> 8) & 255).to_u8(), b: (v & 255).to_u8() }
+}
+
+/// Reads `#RRGGBB`.
+pub fn Rgb.parse(text: str) -> Option<Rgb> {
+    if text.len() != 7 || text.byte(0) != '#' { return .None }
+    let v: u32 = 0
+    for i in 1..7u64 {
+        let c = text.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        v = v * 16 + digit.to_u32()
+    }
+    .Some(Rgb.hex(v))
+}
+
+/// Mixes `a` toward `b` in encoded sRGB. `t` is clamped to `0..1`.
+pub fn Rgb.mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let k = unit(t)
+    Rgb { r: mix_channel(a.r, b.r, k), g: mix_channel(a.g, b.g, k), b: mix_channel(a.b, b.b, k) }
+}
+
+/// WCAG relative luminance, `0` for black and `1` for white.
+pub fn Rgb.luminance(c: Rgb) -> f32 {
+    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+}
+
+/// WCAG contrast ratio between two colors, from `1` to `21`.
+pub fn Rgb.contrast(a: Rgb, b: Rgb) -> f32 {
+    let la = a.luminance()
+    let lb = b.luminance()
+    if la > lb { (la + 0.05) / (lb + 0.05) } else { (lb + 0.05) / (la + 0.05) }
+}
+
+/// Scales saturation and shifts lightness. `saturation` 1 and `lightness` 0 return `c` unchanged;
+/// `lightness` runs from -1 (black) to 1 (white).
+pub fn Rgb.adjust(c: Rgb, saturation: f32, lightness: f32) -> Rgb {
+    let grey_level = std.num.clamp(0.299 * c.r.to_f32() + 0.587 * c.g.to_f32() + 0.114 * c.b.to_f32(), 0.0, 255.0)
+    let s = std.num.clamp(saturation, 0.0, 2.0)
+    let out = Rgb {
+        r: channel(grey_level + (c.r.to_f32() - grey_level) * s)
+        g: channel(grey_level + (c.g.to_f32() - grey_level) * s)
+        b: channel(grey_level + (c.b.to_f32() - grey_level) * s)
+    }
+    if lightness > 0.0 {
+        out.mix(Rgb.hex(0xFFFFFF), lightness)
+    } else if lightness < 0.0 {
+        out.mix(Rgb.hex(0x000000), 0.0 - lightness)
+    } else {
+        out
+    }
+}
+
+priv fn unit(t: f32) -> f32 { std.num.clamp(t, 0.0, 1.0) }
+
+/// Rounds to the nearest channel value; float conversion stops at the type's limits.
+priv fn channel(v: f32) -> u8 { (std.num.clamp(v, 0.0, 255.0) + 0.5).to_u8() }
+
+priv fn mix_channel(a: u8, b: u8, t: f32) -> u8 {
+    channel(a.to_f32() + (b.to_f32() - a.to_f32()) * t)
+}
+
+priv fn linear(v: u8) -> f32 {
+    let c = v.to_f32() / 255.0
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}

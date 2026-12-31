@@ -1,0 +1,86 @@
+namespace exon.theme
+
+test "hex splits channels" {
+    assert Rgb.hex(0xFF9F2E) == Rgb { r: 255, g: 159, b: 46 }
+}
+
+test "mix reaches both ends and clamps" {
+    let a = Rgb.hex(0x102030)
+    let b = Rgb.hex(0xF0E0D0)
+    assert a.mix(b, 0.0) == a
+    assert a.mix(b, 1.0) == b
+    assert a.mix(b, 7.0) == b
+    assert a.mix(b, -7.0) == a
+}
+
+test "contrast of black on white is 21" {
+    let r = Rgb.hex(0x000000).contrast(Rgb.hex(0xFFFFFF))
+    assert r > 20.9 && r < 21.1
+}
+
+test "neutral adjustment changes nothing" {
+    let c = Rgb.hex(0x3FDCF0)
+    assert c.adjust(1.0, 0.0) == c
+}
+
+test "zero saturation is grey" {
+    let c = Rgb.hex(0xFF9F2E).adjust(0.0, 0.0)
+    assert c.r == c.g && c.g == c.b
+}
+
+test "every built-in name resolves and unknown names do not" {
+    let names = builtin_names()
+    assert names.len() == 6
+    for n in names {
+        assert Palette.builtin(n, Tuning {}) is .Some(_)
+    }
+    assert Palette.builtin("nope", Tuning {}) is .None
+}
+
+/// Body text meets WCAG AA (4.5); secondary text meets the 3.0 used for large or incidental text.
+test "built-in themes stay readable" {
+    for n in builtin_names() {
+        let p = known(n)
+        assert p.text.contrast(p.bg) >= 7.0
+        assert p.text_dim.contrast(p.bg) >= 4.5
+        assert p.text_faint.contrast(p.bg) >= 3.0
+        for i in 1..16u64 {
+            if i != 8 { assert p.ansi[i].contrast(p.bg) >= 4.5 }
+        }
+        assert p.ansi[8].contrast(p.bg) >= 3.0
+    }
+}
+
+test "red and green stay apart in every built-in theme" {
+    for n in builtin_names() {
+        let p = known(n)
+        let dr = p.danger.r.to_i64() - p.ok.r.to_i64()
+        let dg = p.danger.g.to_i64() - p.ok.g.to_i64()
+        assert dr * dr + dg * dg > 4_000
+    }
+}
+
+priv fn known(name: str) -> Palette {
+    let found = Palette.builtin(name, Tuning {})
+    assert found is .Some(_)
+    found ?? Palette.default()
+}
+
+/// A dark blue on black cannot reach the target at the usual mix, so the palette goes further.
+test "a dim custom accent is pushed toward its most readable shade" {
+    let bg = Rgb.hex(0x000000)
+    let p = build("custom", Rgb.hex(0x9A6A20), bg, Tuning {})
+    assert p.text_faint.contrast(bg) >= MIN_FAINT_CONTRAST
+}
+
+test "written colors are read" {
+    assert Rgb.parse("#FF9f2E") == .Some(Rgb.hex(0xFF9F2E))
+    for bad in ["", "FF9F2E", "#FF9F2", "#FF9F2EE", "#GG0000", "#-10000"] { assert Rgb.parse(bad) is .None }
+}
+
+test "chosen colors replace the theme's own" {
+    let c = Colors { theme: "cyan", accent: .Some(Rgb.hex(0x112233)), background: .None }
+    assert c.palette().accent == Rgb.hex(0x112233) && c.palette().name == "cyan"
+    assert c.palette().bg == Colors { theme: "cyan" }.palette().bg
+    assert Colors { theme: "beige" }.palette().name == "amber"
+}
