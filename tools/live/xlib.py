@@ -7,7 +7,7 @@ sig(T.XTestFakeKeyEvent,[P,C.c_uint,C.c_int,U]); sig(T.XTestFakeMotionEvent,[P,C
 sig(X.XFlush,[P]); sig(X.XSync,[P,C.c_int]); sig(X.XDefaultRootWindow,[P],U); sig(X.XSetInputFocus,[P,U,C.c_int,U]); sig(X.XMoveWindow,[P,U,C.c_int,C.c_int]); sig(X.XFetchName,[P,U,C.POINTER(C.c_char_p)]); sig(X.XRaiseWindow,[P,U])
 sig(X.XQueryTree,[P,U,C.POINTER(U),C.POINTER(U),C.POINTER(C.POINTER(U)),C.POINTER(C.c_uint)])
 HANDLER=C.CFUNCTYPE(C.c_int,P,P)(lambda a,b:0); X.XSetErrorHandler(HANDLER)
-NAMES={" ":"space","/":"slash",".":"period","-":"minus",">":"greater","_":"underscore","$":"dollar",";":"semicolon","&":"ampersand",'"':"quotedbl","=":"equal"}
+NAMES={" ":"space","/":"slash",".":"period","-":"minus",">":"greater","_":"underscore","$":"dollar",";":"semicolon","&":"ampersand",'"':"quotedbl","=":"equal","@":"at",":":"colon"}
 class Desk:
     def __init__(s,num,out,size="2400x900"):
         s.D=":%d"%num; s.out=out; os.makedirs(out,exist_ok=True)
@@ -19,11 +19,12 @@ class Desk:
         s.root=X.XDefaultRootWindow(s.d); s.fails=0
         s.env={**os.environ,"DISPLAY":s.D,"XDG_STATE_HOME":out+"/state","XDG_CACHE_HOME":out+"/cache","XDG_CONFIG_HOME":out+"/config","XDG_DATA_HOME":out+"/data"}; s.env.pop("WAYLAND_DISPLAY",None)
         s.log=open(out+"/log","w")
-    def start(s,*cmd):
+    def start(s,*cmd,ready=True):
         s.ex=S.Popen(cmd,env=s.env,stdout=s.log,stderr=s.log,cwd=s.out); 
         s.until(lambda: len(s.windows())==1 and s.shells(),8); time.sleep(.4); s.focus(s.windows()[0])
         # A person's .bashrc can take seconds on a busy machine; every check after this is about EXON.
-        s.ready(); return s.ex
+        if ready: s.ready()
+        return s.ex
     def ready(s):
         for _ in range(4):
             if s.ask("echo ready",6)=="ready": return True
@@ -49,7 +50,7 @@ class Desk:
         X.XFlush(s.d); time.sleep(.01)
     def cs(s,l): s.key(l,"Control_L","Shift_L")
     def text(s,t):
-        for c in t: s.key(NAMES.get(c,c),*(("Shift_L",) if c in '>_$&"' or c.isupper() else ()))
+        for c in t: s.key(NAMES.get(c,c),*(("Shift_L",) if c in '>_$&"@:' or c.isupper() else ()))
     def ask(s,cmd,wait=8):
         """Runs a command in the focused terminal and returns what it wrote."""
         f=s.out+"/answer"
