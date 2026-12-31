@@ -18,6 +18,9 @@ palette("theme cyan"); a=accent(); k.shot("preview"); ok(f"a theme shows as soon
 k.key("Escape"); time.sleep(.3); ok("Esc brings the old one back and writes nothing",near(accent(),AMBER) and not os.path.exists(f))
 pick("theme cyan"); ok("Enter keeps it, in the file too",accent()[2]>accent()[0]+60 and 'theme = "cyan"' in read()); ok("and the file explains itself","# EXON settings" in read() and "# split_right" in read())
 palette("text size"); [k.key("Right") for _ in range(6)]; time.sleep(.3); k.shot("dial"); k.key("Return"); time.sleep(.5); c=cols(); ok(f"text size changes with the arrow keys ({c0} to {c} columns)",c<c0-10 and "size = 15.5" in read())
+# On the filled tab, every third line is a dark one.
+lines=lambda: sum(k.pixel(420,39))-sum(k.pixel(420,38)); usual=lines(); palette("scanlines"); [k.key("Left") for _ in range(8)]; time.sleep(.3); none=lines(); k.key("Escape"); time.sleep(.3); ok(f"scanlines can be tried and taken back ({usual}, {none}, {lines()})",usual>20 and none==0 and lines()==usual)
+palette("glow"); [k.key("Left") for _ in range(14)]; k.key("Return"); time.sleep(.4); ok("glow can be turned off for good","glow = 0 " in read())
 k.key("0","Control_L"); time.sleep(.5); ok("Ctrl+0 brings it back",cols()==c0); k.key("minus","Control_L"); time.sleep(.5); ok("Ctrl+minus makes it smaller",cols()>c0); k.key("plus","Control_L","Shift_L"); time.sleep(.5); ok("Ctrl+plus bigger",cols()==c0)
 palette("split right"); k.key("Tab"); time.sleep(.1); k.key("x"); time.sleep(.2); k.cs("t"); time.sleep(.3); k.shot("rebinding"); ok("a taken key is refused","split_right = \"" not in read().replace("# split_right","") and len(k.shells())==1)
 k.cs("e"); time.sleep(.3); k.key("Escape"); time.sleep(.2); ok("a free one is saved",'split_right = "ctrl+shift+e"' in read())
