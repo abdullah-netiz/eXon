@@ -1,0 +1,55 @@
+namespace exon.reach
+
+priv const LOOKUP_NS: u64 = 3_000_000_000
+priv const CONNECT_S: i64 = 2
+/// A name can have many addresses; `ssh` would try them all, but two tell enough.
+priv const TRIED: u64 = 2
+
+@derive(Copy, Eq, Show)
+pub enum Reach {
+    /// It accepted a connection, after this many milliseconds.
+    Up { ms: u64 }
+    Down
+    /// Its name could not be looked up, which is also what being offline looks like.
+    NoName
+}
+
+/// Opens a connection to the port and closes it again. It sends nothing and tries no login.
+pub fn look(host: str, port: u16) -> Reach needs { std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let addresses = addresses_of(host, port)
+    if addresses.is_empty() { return .NoName }
+    for a in addresses {
+        let started = std.sys.Clock.now()
+        let up = try {
+            let fd = std.sys.Net.connect(a, .Some(std.os.Timespec { sec: CONNECT_S, nsec: 0 }))?
+            std.sys.Net.close_quiet(move fd)
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if up { return .Up { ms: (std.sys.Clock.now() - started + 500_000) / 1_000_000 } }
+    }
+    .Down
+}
+
+/// Asks `getent`, which answers as `ssh` would: from the hosts file, DNS or the local network. A
+/// separate program can be given a time limit, which the C library's own lookup can't.
+priv fn addresses_of(host: str, port: u16) -> Vec<std.sys.SocketAddr> needs { std.sys.Process } {
+    let direct: Option<std.sys.SocketAddr> = try { .Some(std.sys.SocketAddr.parse_ip(host, port)?) } catch { std.Malformed { .. } => .None }
+    if direct is .Some(a) { return [a] }
+    let cmd = std.sys.command("getent")
+    cmd.args = ["ahosts", "--", host.clone()]
+    cmd.timeout_ns = LOOKUP_NS
+    // No such name, no `getent`, or no answer in time: all mean that there is nowhere to connect to.
+    try { read_getent(std.sys.Process.run(cmd)?.stdout, port) } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => [] }
+}
+
+/// The first addresses in `getent ahosts` output, each once.
+pub fn read_getent(text: str, port: u16) -> Vec<std.sys.SocketAddr> {
+    let out: Vec<std.sys.SocketAddr> = []
+    for line in text.lines() {
+        let word = line.trim().split(" ")[0]
+        let a = try { std.sys.SocketAddr.parse_ip(word, port)? } catch { std.Malformed { .. } => continue }
+        if !out.contains(a) { out.push(a) }
+        if out.len() == TRIED { break }
+    }
+    out
+}

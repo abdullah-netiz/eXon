@@ -1,0 +1,10 @@
+/// `exon.reach`: whether a server answers. The one package that uses the network: the window and
+/// the command line must judge a server the same way.
+Package {
+    name: "exon.reach"
+    caps: [.Clock, .Net, .Process]
+    batches: [
+        Batch { name: "exon.reach", include: ["pkg/reach/*.blood"], exclude: ["pkg/reach/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/reach/*_tests.blood"] }
+    ]
+}
