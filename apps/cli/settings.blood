@@ -40,13 +40,26 @@ priv fn check_settings(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fail
 }
 
 /// Runs the person's editor on a file and waits for it.
-pub fn open_editor(path: str) needs { std.sys.Env, std.sys.Process } fails { Refusal, std.sys.IoError } {
+pub fn open_editor(path: str) needs { std.sys.Env, std.sys.Process } fails { Refusal, std.sys.IoError } { open_editor_at(path, .None, .None)? }
+
+/// The same, at a line and a column if they are known and the editor can be told.
+pub fn open_editor_at(path: str, line: Option<u64>, col: Option<u64>) needs { std.sys.Env, std.sys.Process } fails { Refusal, std.sys.IoError } {
     let editor = std.sys.Env.var_non_empty("VISUAL") ?? std.sys.Env.var_non_empty("EDITOR") ?? "nano"
     let cmd = std.sys.command("bash")
     // EDITOR may hold options, such as `code --wait`, so the shell splits it; the path stays whole.
-    cmd.args = ["-c", "$editor \"$$1\"", "exon", path.clone()]
+    cmd.args = ["-c", "$editor \"$$@\"", "exon"]
+    for a in exon.links.editor_args(editor, path, line, col) { cmd.args.push(a.clone()) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true
     })?
     if !(child.wait()? is .Code(0)) { fail Refusal { message: "the editor `$editor` did not finish normally" } }
+}
+
+/// `exon edit FILE[:LINE[:COLUMN]]`, which is also how a click on a link opens a file.
+pub fn edit_file_at(args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Refusal, std.sys.IoError } {
+    if args.len() != 1 { fail Refusal { message: "edit which file? For example: exon edit src/main.c:12" } }
+    let given = args[0].clone()
+    let (path, line, col) = if std.sys.Fs.exists(given)? { (given, Option<u64>.None, Option<u64>.None) } else { exon.links.split_place(given) }
+    // A name that starts with `-` would be read as an option.
+    open_editor_at(if path.starts_with("-") { "./$path" } else { path }, line, col)?
 }

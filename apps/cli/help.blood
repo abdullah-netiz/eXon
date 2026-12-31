@@ -17,6 +17,10 @@ EXON's command line. `exon help WORD` says more about each.
     server      save SSH servers and connect to them
     settings    edit EXON's settings, check them, or say where they are
     autostart   open EXON when you log in, or not
+    edit        open a file in your editor, at a line if you like: exon edit src/main.c:12
+
+  From your own scripts
+    notify      show a notice in EXON
 
   Research, on targets you may test
     case        say what may be tested and until when; see what was done
@@ -32,8 +36,8 @@ EXON's command line. `exon help WORD` says more about each.
 """
 
 /// Each page with the words that lead to it.
-priv const PAGES: [(str, str); 9] = [
-    ("ask assistant", ASK_HELP), ("key keys run", KEY_HELP), ("history", HISTORY_HELP), ("workspace workspaces", WORKSPACE_HELP), ("server servers", SERVER_HELP), ("settings autostart", SETTINGS_HELP), ("case cases", CASE_HELP)
+priv const PAGES: [(str, str); 10] = [
+    ("ask assistant", ASK_HELP), ("key keys run", KEY_HELP), ("history", HISTORY_HELP), ("notify notice notices", NOTIFY_HELP), ("workspace workspaces", WORKSPACE_HELP), ("server servers", SERVER_HELP), ("settings autostart", SETTINGS_HELP), ("case cases", CASE_HELP)
     ("dns http ports discover packets hash logs research", RESEARCH_HELP), ("finding findings report", FINDING_HELP)
 ]
 
@@ -77,6 +81,18 @@ The commands you ran. In EXON, Ctrl+Shift+H searches them and puts one at your p
 A word can stand in the command or in the name of the folder it ran in. EXON notes commands typed into
 Bash in its own panes, in a file that only you can read, and reads ~/.bash_history as well. A command
 typed after a space is not noted. To note nothing, set record = false with `exon settings`.
+"""
+
+priv const NOTIFY_HELP: str = """
+Notices glitch in at the top right of EXON. You also get one when a command that took 10 seconds or
+more ends, or a program rings the bell, in a terminal you aren't looking at.
+
+  exon notify TEXT                   show a notice
+  exon notify TITLE TEXT             the same with a title of its own
+  make; exon notify "make is done"   for example
+
+Click a notice, or press Ctrl+Shift+N, to go to the terminal it came from. While you are in another
+program, your desktop shows it. `exon settings` turns each kind on or off under [notices].
 """
 
 priv const WORKSPACE_HELP: str = """

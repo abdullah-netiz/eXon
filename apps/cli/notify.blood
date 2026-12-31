@@ -1,0 +1,24 @@
+/// Notices from a script. They travel as an escape sequence through the terminal, so that EXON knows
+/// which one they came from, and they work over SSH and in other terminals that know the sequence.
+namespace exon.cli
+
+pub fn notify(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    if args.len() == 0 || args.len() > 2 { fail Refusal { message: "notify needs a text, and may have a title before it: exon notify \"The build\" \"is done\"" } }
+    let title = if args.len() == 2 { args[0].clone() } else { "" }
+    let sequence = notice_sequence(title, args[args.len() - 1])
+    // The output may go to a file or another program; the terminal is meant all the same.
+    if std.sys.Stdio.is_tty(1) {
+        std.sys.Stdio.write_out(sequence)?
+        return
+    }
+    let fd = try { std.sys.Fs.open("/dev/tty", .WriteOnly)? } catch { std.sys.IoError { .. } => fail Refusal { message: "there is no terminal to show the notice" } }
+    let wrote: Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.write_all(fd, std.bytes.of_str(sequence).view_of())?) } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    wrote?
+}
+
+/// A title can't hold a `;`, which ends it.
+pub fn notice_sequence(title: str, text: str) -> str {
+    let (t, b) = (exon.page.short(exon.page.clean(title).replace(";", ","), 200), exon.page.short(exon.page.clean(text), 500))
+    "\x1b]777;notify;$t;$b\x07"
+}
