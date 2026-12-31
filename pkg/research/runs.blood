@@ -46,11 +46,11 @@ pub fn read_runs(text: str) -> Vec<Run> {
         // A line that was cut off by a full disk or a power failure says nothing.
         let read: Option<Entry> = try { .Some(std.json.decode<Entry>(line)?) } catch { std.json.Bad { .. } => .None }
         let .Some(e) = read else { continue }
-        let notes = [Note { severity: Severity.parse(n.severity) ?? Severity.Info, text: clean(n.text) } for n in e.notes]
+        let notes = [Note { severity: Severity.parse(n.severity) ?? Severity.Info, text: exon.page.clean(n.text) } for n in e.notes]
         if e.event == "end" || e.event == "failed" {
             for i in 0..out.len() {
                 if out[i].number == e.run {
-                    out[i].result = clean(e.result)
+                    out[i].result = exon.page.clean(e.result)
                     out[i].ended = true
                     out[i].failed = e.event == "failed"
                     out[i].notes = notes.clone()
@@ -58,7 +58,7 @@ pub fn read_runs(text: str) -> Vec<Run> {
             }
             continue
         }
-        out.push(Run { number: e.run, at: clean(e.at), module: clean(e.module), target: clean(e.target), command: clean(e.command), result: clean(e.result), ended: false, refused: e.event == "refused", notes })
+        out.push(Run { number: e.run, at: exon.page.clean(e.at), module: exon.page.clean(e.module), target: exon.page.clean(e.target), command: exon.page.clean(e.command), result: exon.page.clean(e.result), ended: false, refused: e.event == "refused", notes })
     }
     out
 }

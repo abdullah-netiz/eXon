@@ -36,7 +36,7 @@ pub fn read_list(text: str) -> Vec<Fingerprint> fails { Refused } {
 pub fn render_list(prints: Vec<Fingerprint>) -> str fails { Refused } {
     let out = ""
     for p in prints {
-        if p.path.contains("\n") || p.path.contains("\\") { fail Refused { message: "`${clean(p.path)}` has a name that a list can't hold" } }
+        if p.path.contains("\n") || p.path.contains("\\") { fail Refused { message: "`${exon.page.clean(p.path)}` has a name that a list can't hold" } }
         out.push("${p.digest}  ${p.path}\n")
     }
     out
@@ -89,9 +89,9 @@ pub fn Facts.outcome(f: Facts, expected: str) -> Outcome {
     let o = Outcome.new()
     let tenths = (f.entropy * 10.0 + 0.5).to_u64()
     o.page.table([
-        [span(.Faint, "file"), span(.Strong, f.path)], [span(.Faint, "is"), span(.Plain, f.kind)], [span(.Faint, "size"), span(.Plain, "${f.size} bytes")]
-        [span(.Faint, "sha256"), span(.Good, f.sha256)], [span(.Faint, "sha1"), span(.Plain, f.sha1)], [span(.Faint, "md5"), span(.Plain, f.md5)]
-        [span(.Faint, "entropy"), span(.Plain, "${tenths / 10}.${tenths % 10} of 8")]
+        [exon.page.span(.Faint, "file"), exon.page.span(.Strong, f.path)], [exon.page.span(.Faint, "is"), exon.page.span(.Plain, f.kind)], [exon.page.span(.Faint, "size"), exon.page.span(.Plain, "${f.size} bytes")]
+        [exon.page.span(.Faint, "sha256"), exon.page.span(.Good, f.sha256)], [exon.page.span(.Faint, "sha1"), exon.page.span(.Plain, f.sha1)], [exon.page.span(.Faint, "md5"), exon.page.span(.Plain, f.md5)]
+        [exon.page.span(.Faint, "entropy"), exon.page.span(.Plain, "${tenths / 10}.${tenths % 10} of 8")]
     ])
     o.summary = "sha256 ${f.sha256}"
     if !expected.is_empty() {
@@ -111,7 +111,7 @@ pub fn Facts.outcome(f: Facts, expected: str) -> Outcome {
     let name = std.text.ascii_lower_str(f.path)
     let program = kind.starts_with("elf") || kind.starts_with("pe32") || kind.contains("mach-o") || kind.contains("shell script") || kind.contains("script,")
     let harmless = [".pdf", ".txt", ".doc", ".docx", ".xls", ".xlsx", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".csv", ".zip"].any { e => name.ends_with(e) }
-    if program && harmless { o.note(.High, "It is named like a document but it is a program: ${short(f.kind, 60)}") }
+    if program && harmless { o.note(.High, "It is named like a document but it is a program: ${exon.page.short(f.kind, 60)}") }
     // Compressed files are expected to look like noise; a plain program or unknown data isn't.
     if f.size > 4_096 && f.entropy > 7.2 && (kind.starts_with("elf") || kind.starts_with("pe32") || kind == "data") { o.note(.Medium, "Its bytes look random: it is probably packed or encrypted") }
     o
@@ -121,16 +121,16 @@ pub fn Facts.outcome(f: Facts, expected: str) -> Outcome {
 pub fn files_outcome(now: Vec<Fingerprint>, known: Option<Vec<Fingerprint>>) -> Outcome {
     let o = Outcome.new()
     let .Some(list) = known else {
-        o.page.table([[span(.Good, p.digest), span(.Plain, p.path)] for p in now])
+        o.page.table([[exon.page.span(.Good, p.digest), exon.page.span(.Plain, p.path)] for p in now])
         let first: Map<str, str> = Map.new()
         for p in now { if first.lookup(p.digest) is .Some(other) { o.note(.Info, "${p.path} is the same as $other") } else { first.insert(p.digest.clone(), p.path.clone()) } }
-        o.summary = count(now.len(), "file")
+        o.summary = exon.page.count(now.len(), "file")
         return o
     }
     let before: Map<str, str> = Map.new()
     for p in list { before.insert(p.path.clone(), p.digest.clone()) }
     let seen: Set<str> = Set.new()
-    let rows: Vec<Vec<Span>> = []
+    let rows: Vec<Vec<exon.page.Span>> = []
     let same: u64 = 0
     let changed: u64 = 0
     let added: u64 = 0
@@ -139,11 +139,11 @@ pub fn files_outcome(now: Vec<Fingerprint>, known: Option<Vec<Fingerprint>>) -> 
         match before.lookup(p.path) {
             .None => {
                 added += 1
-                rows.push([span(.Warn, "new"), span(.Plain, p.path)])
+                rows.push([exon.page.span(.Warn, "new"), exon.page.span(.Plain, p.path)])
             }
             .Some(digest) => if digest == p.digest { same += 1 } else {
                 changed += 1
-                rows.push([span(.Bad, "changed"), span(.Plain, p.path)])
+                rows.push([exon.page.span(.Bad, "changed"), exon.page.span(.Plain, p.path)])
                 o.note(.Medium, "${p.path} has changed")
             }
         }
@@ -152,7 +152,7 @@ pub fn files_outcome(now: Vec<Fingerprint>, known: Option<Vec<Fingerprint>>) -> 
     for p in list {
         if seen.contains(p.path) { continue }
         missing += 1
-        rows.push([span(.Bad, "missing"), span(.Plain, p.path)])
+        rows.push([exon.page.span(.Bad, "missing"), exon.page.span(.Plain, p.path)])
     }
     o.page.table(rows)
     if rows.is_empty() { o.page.line(.Good, "  every file is as it was") }

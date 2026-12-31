@@ -3,7 +3,7 @@
 Package {
     name: "exon.research"
     caps: []
-    deps: [Dep { name: "toml", source: .Blood }, Dep { name: "xml", source: .Blood }]
+    deps: [Dep { name: "exon.page", caps: [] }, Dep { name: "toml", source: .Blood }, Dep { name: "xml", source: .Blood }]
     batches: [
         Batch { name: "exon.research", include: ["pkg/research/*.blood"], exclude: ["pkg/research/*_tests.blood"] }
         Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/research/*_tests.blood"] }

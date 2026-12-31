@@ -1,0 +1,20 @@
+namespace exon.page
+
+test "text from outside can't take over the terminal" {
+    assert clean("a\x1b[31mb\x07\r\nc\td") == "a[31mbc d"
+    assert clean("x\u{202E}gnp.exe") == "xgnp.exe"
+    assert short("abcdefgh", 6) == "abc..." && short("abc", 6) == "abc"
+}
+
+test "long lines go on under their own column" {
+    let p = Page.new()
+    p.table([[span(.Faint, "1.1"), span(.Bad, "medium"), span(.Plain, "The page is served over http: anyone can read it")], [span(.Faint, "1.2"), span(.Plain, "low"), span(.Plain, "short")]])
+    let text = p.fitted(40).text()
+    assert text == "  1.1  medium  The page is served over\n               http: anyone can read it\n  1.2  low     short\n"
+    for line in p.fitted(40).lines { assert line.is_empty() || line[line.len() - 1].ink is .Bad | .Plain }
+    // No room to speak of, or nothing to break: left alone.
+    assert p.fitted(20).text() == p.text() && p.fitted(200).text() == p.text()
+    let one = Page.new()
+    one.line(.Faint, "  run 5 in case shop   keep one of these: exon finding add")
+    assert one.fitted(30).lines.len() == 3 && one.fitted(30).text().starts_with("  run 5 in case shop   keep")
+}

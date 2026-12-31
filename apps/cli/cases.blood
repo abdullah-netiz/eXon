@@ -103,17 +103,17 @@ priv fn case_status(paths: Paths) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
         return
     }
     let c = open.case.clone()
-    let page = exon.research.Page.new()
+    let page = exon.page.Page.new()
     let day = today()
-    page.lines.push([exon.research.span(.Strong, c.name), exon.research.span(if c.is_open(day) { .Good } else { .Bad }, "  ${c.time_left(day)}"), exon.research.span(.Faint, "  ${c.about}")])
-    let rows: Vec<Vec<exon.research.Span>> = [[exon.research.span(.Faint, "allowed"), exon.research.span(.Plain, std.text.join([r.text() for r in c.allow], ", "))]]
-    if !c.exclude.is_empty() { rows.push([exon.research.span(.Faint, "excluded"), exon.research.span(.Plain, std.text.join([r.text() for r in c.exclude], ", "))]) }
-    rows.push([exon.research.span(.Faint, "permission"), if c.permission.is_empty() { exon.research.span(.Warn, "not recorded; add it with exon case edit") } else { exon.research.span(.Plain, c.permission) }])
+    page.lines.push([exon.page.span(.Strong, c.name), exon.page.span(if c.is_open(day) { .Good } else { .Bad }, "  ${c.time_left(day)}"), exon.page.span(.Faint, "  ${c.about}")])
+    let rows: Vec<Vec<exon.page.Span>> = [[exon.page.span(.Faint, "allowed"), exon.page.span(.Plain, std.text.join([r.text() for r in c.allow], ", "))]]
+    if !c.exclude.is_empty() { rows.push([exon.page.span(.Faint, "excluded"), exon.page.span(.Plain, std.text.join([r.text() for r in c.exclude], ", "))]) }
+    rows.push([exon.page.span(.Faint, "permission"), if c.permission.is_empty() { exon.page.span(.Warn, "not recorded; add it with exon case edit") } else { exon.page.span(.Plain, c.permission) }])
     let runs = exon.research.read_runs(read_text_file(open.folder.runs_file())?)
     let findings = exon.research.read_findings(read_text_file(open.folder.findings_file())?).list
     let serious = exon.research.tally(findings)
-    rows.push([exon.research.span(.Faint, "runs"), exon.research.span(.Plain, "${runs.len()}")])
-    rows.push([exon.research.span(.Faint, "findings"), exon.research.span(.Plain, if serious.is_empty() { "none open" } else { "$serious open" })])
+    rows.push([exon.page.span(.Faint, "runs"), exon.page.span(.Plain, "${runs.len()}")])
+    rows.push([exon.page.span(.Faint, "findings"), exon.page.span(.Plain, if serious.is_empty() { "none open" } else { "$serious open" })])
     page.table(rows)
     show_page(page)?
 }
@@ -121,18 +121,18 @@ priv fn case_status(paths: Paths) needs { std.sys.Env, std.sys.Fs, std.sys.Clock
 priv fn list_cases(paths: Paths) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
     let entries = try { std.sys.Fs.list(paths.cases)? } catch { std.sys.IoError { kind, path } => if kind is .NotFound { [] } else { fail Refusal { message: "can't read $path: ${describe(kind)}" } } }
     let current = current_name(paths)?
-    let rows: Vec<Vec<exon.research.Span>> = []
+    let rows: Vec<Vec<exon.page.Span>> = []
     for e in entries {
         if !(e.kind is .Dir) { continue }
         let read: Result<OpenCase, Refusal> = try { .Ok(read_case(paths, e.name)?) } catch { r => .Err(r) }
-        let mark = exon.research.span(.Good, if e.name == current { "open" } else { "" })
+        let mark = exon.page.span(.Good, if e.name == current { "open" } else { "" })
         match read {
-            .Ok(o) => rows.push([mark, exon.research.span(.Strong, e.name), exon.research.span(.Plain, o.case.time_left(today())), exon.research.span(.Faint, o.case.about)])
-            .Err(r) => rows.push([mark, exon.research.span(.Strong, e.name), exon.research.span(.Bad, r.message)])
+            .Ok(o) => rows.push([mark, exon.page.span(.Strong, e.name), exon.page.span(.Plain, o.case.time_left(today())), exon.page.span(.Faint, o.case.about)])
+            .Err(r) => rows.push([mark, exon.page.span(.Strong, e.name), exon.page.span(.Bad, r.message)])
         }
     }
     if rows.is_empty() { say("No cases yet. Start one with: exon case new")? } else {
-        let page = exon.research.Page.new()
+        let page = exon.page.Page.new()
         page.table(rows)
         show_page(page)?
     }
@@ -158,7 +158,7 @@ priv fn new_case(paths: Paths, args: [str]) needs { std.sys.Env, std.sys.Fs, std
     let day = today()
     let c = try {
         let made = exon.research.Case {
-            name: name.clone(), about: exon.research.clean(a.value("--about")), permission: exon.research.clean(permission)
+            name: name.clone(), about: exon.page.clean(a.value("--about")), permission: exon.page.clean(permission)
             allow: [], exclude: [], from: if a.value("--from").is_empty() { .None } else { .Some(exon.research.read_day(a.value("--from"), day)?) }, until: exon.research.read_day(until, day)?
         }
         for text in allow { made.allow.push(exon.research.read_allowed(text)?) }
@@ -253,10 +253,10 @@ priv fn list_runs(paths: Paths) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, 
         say("No runs yet.")?
         return
     }
-    let page = exon.research.Page.new()
+    let page = exon.page.Page.new()
     page.table([[
-        exon.research.span(.Strong, "${r.number}"), exon.research.span(.Faint, local_time(r.at)), exon.research.span(.Good, r.module), exon.research.span(.Plain, r.target)
-        exon.research.span(if r.refused { .Bad } else { .Plain }, exon.research.short(r.state(), 90))
+        exon.page.span(.Strong, "${r.number}"), exon.page.span(.Faint, local_time(r.at)), exon.page.span(.Good, r.module), exon.page.span(.Plain, r.target)
+        exon.page.span(if r.refused { .Bad } else { .Plain }, exon.page.short(r.state(), 90))
     ] for r in runs])
     show_page(page)?
 }
@@ -289,19 +289,19 @@ priv fn search_results(paths: Paths, args: [str]) needs { std.sys.Env, std.sys.F
     let what = std.text.ascii_lower_str(std.text.join([w.clone() for w in args], " "))
     if what.is_empty() { fail Refusal { message: "search for what? For example: exon case search nginx" } }
     let folder = must_have_case(paths)?.folder
-    let rows: Vec<Vec<exon.research.Span>> = []
+    let rows: Vec<Vec<exon.page.Span>> = []
     for r in exon.research.read_runs(read_text_file(folder.runs_file())?) {
         for f in files_of_run(folder, r.number) {
             if !f.ends_with(".txt") { continue }
             for line in read_text_file(f)?.lines() {
                 if std.text.ascii_lower_str(line).contains(what) {
-                    rows.push([exon.research.span(.Strong, "${r.number}"), exon.research.span(.Good, r.module), exon.research.span(.Faint, r.target), exon.research.span(.Plain, exon.research.short(line.trim(), 120))])
+                    rows.push([exon.page.span(.Strong, "${r.number}"), exon.page.span(.Good, r.module), exon.page.span(.Faint, r.target), exon.page.span(.Plain, exon.page.short(line.trim(), 120))])
                 }
             }
         }
     }
     if rows.is_empty() { fail Refusal { message: "nothing in this case's results has `$what`" } }
-    let page = exon.research.Page.new()
+    let page = exon.page.Page.new()
     page.table(rows)
     show_page(page)?
 }

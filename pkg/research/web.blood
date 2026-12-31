@@ -55,9 +55,9 @@ pub fn read_reply(u: Url, text: str) -> Reply fails { Refused } {
         let c = std.json.Cursor.new(std.bytes.of_str(last).view_of())
         let trouble = c.opt_str("errormsg")? ?? ""
         r.status = c.u64_or("response_code", 0)?
-        if r.status == 0 { fail Refused { message: if trouble.is_empty() { "no answer" } else { clean(trouble) } } }
+        if r.status == 0 { fail Refused { message: if trouble.is_empty() { "no answer" } else { exon.page.clean(trouble) } } }
         r.ms = (c.f64_or("time_total", 0.0)? * 1000.0).to_u64()
-        r.ip = clean(c.opt_str("remote_ip")? ?? "")
+        r.ip = exon.page.clean(c.opt_str("remote_ip")? ?? "")
         r.certificate = read_certificate(c.opt_str("certs")? ?? "")
     } catch {
         std.json.Bad { .. } => fail Refused { message: "curl's answer could not be read" }
@@ -73,7 +73,7 @@ pub fn read_reply(u: Url, text: str) -> Reply fails { Refused } {
         }
         let at = line.find(":") ?? 0
         if at == 0 { continue }
-        r.headers.push(Header { name: std.text.ascii_lower_str(line[0..at].clone()), value: clean(line[at + 1..line.len()].trim()) })
+        r.headers.push(Header { name: std.text.ascii_lower_str(line[0..at].clone()), value: exon.page.clean(line[at + 1..line.len()].trim()) })
     }
     r
 }
@@ -85,7 +85,7 @@ pub fn read_certificate(text: str) -> Option<Certificate> {
     for line in text.lines() {
         let at = line.find(":") ?? 0
         if at == 0 { continue }
-        let value = clean(line[at + 1..line.len()].trim())
+        let value = exon.page.clean(line[at + 1..line.len()].trim())
         match line[0..at].clone() {
             "Subject" => {
                 if seen { break }
@@ -136,19 +136,19 @@ pub fn web_outcome(replies: Vec<Reply>, stopped: str, today: std.time.Date) -> O
     let o = Outcome.new()
     if replies.is_empty() { return o }
     for r in replies {
-        let ink: Ink = if r.status < 300 { .Good } else if r.status < 400 { .Warn } else { .Bad }
-        o.page.lines.push([span(ink, "  ${r.status}  "), span(.Strong, r.url.text()), span(.Faint, "  ${r.version}  ${r.ip}  ${r.ms} ms")])
+        let ink: exon.page.Ink = if r.status < 300 { .Good } else if r.status < 400 { .Warn } else { .Bad }
+        o.page.lines.push([exon.page.span(ink, "  ${r.status}  "), exon.page.span(.Strong, r.url.text()), exon.page.span(.Faint, "  ${r.version}  ${r.ip}  ${r.ms} ms")])
         if r.is_redirect() { o.page.line(.Faint, "       goes to ${r.header("location") ?? ""}") }
     }
     if !stopped.is_empty() { o.page.line(.Warn, "       $stopped") }
     let r = replies[replies.len() - 1].clone()
     o.summary = "${r.status} from ${r.url.text()}"
     o.page.gap()
-    let rows: Vec<Vec<Span>> = []
+    let rows: Vec<Vec<exon.page.Span>> = []
     for h in r.headers {
         // The value of a cookie can be a key to someone's session.
         let shown = if h.name == "set-cookie" { hidden_cookie(h.value) } else { h.value }
-        rows.push([span(.Faint, h.name), span(.Plain, short(shown, 160))])
+        rows.push([exon.page.span(.Faint, h.name), exon.page.span(.Plain, exon.page.short(shown, 160))])
     }
     o.page.table(rows)
     if r.certificate is .Some(c) { certificate_part(c, r.distrust, today, mut o) }
@@ -158,11 +158,11 @@ pub fn web_outcome(replies: Vec<Reply>, stopped: str, today: std.time.Date) -> O
 
 priv fn certificate_part(c: Certificate, distrust: str, today: std.time.Date, mut o: Outcome) {
     o.page.gap()
-    let rows: Vec<Vec<Span>> = [[span(.Faint, "certificate"), span(.Plain, common_name(c.subject))], [span(.Faint, "issued by"), span(.Plain, common_name(c.issuer))]]
-    if !c.names.is_empty() { rows.push([span(.Faint, "for"), span(.Plain, short(c.names, 160))]) }
+    let rows: Vec<Vec<exon.page.Span>> = [[exon.page.span(.Faint, "certificate"), exon.page.span(.Plain, common_name(c.subject))], [exon.page.span(.Faint, "issued by"), exon.page.span(.Plain, common_name(c.issuer))]]
+    if !c.names.is_empty() { rows.push([exon.page.span(.Faint, "for"), exon.page.span(.Plain, exon.page.short(c.names, 160))]) }
     if c.until is .Some(last) {
         let days = std.time.days_from_civil(last) - std.time.days_from_civil(today)
-        rows.push([span(.Faint, "until"), span(if days < 15 { .Bad } else { .Plain }, "$last")])
+        rows.push([exon.page.span(.Faint, "until"), exon.page.span(if days < 15 { .Bad } else { .Plain }, "$last")])
         if days < 0 { o.note(.High, "The certificate ran out on $last") } else if days < 15 { o.note(.Medium, "The certificate runs out on $last") }
     }
     o.page.table(rows)

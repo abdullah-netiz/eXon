@@ -86,7 +86,7 @@ priv fn read_finding(key: str, value: toml.Value) -> Finding fails { Refused } {
             }
             "references" => {
                 let .Array(items) = field.value else { fail Refused { message: "`references` must be a list" } }
-                for item in items { if item is .Str(s) { f.references.push(clean(s)) } }
+                for item in items { if item is .Str(s) { f.references.push(exon.page.clean(s)) } }
             }
             _ => fail Refused { message: "unknown setting `${field.key}`" }
         }
@@ -98,7 +98,7 @@ priv fn read_finding(key: str, value: toml.Value) -> Finding fails { Refused } {
 /// Text that may have several lines, each made safe to print.
 priv fn long_text(f: toml.Entry) -> str fails { Refused } {
     let .Str(s) = f.value else { fail Refused { message: "`${f.key}` must be text in quotes" } }
-    std.text.join([clean(line) for line in s.lines()], "\n")
+    std.text.join([exon.page.clean(line) for line in s.lines()], "\n")
 }
 
 pub fn Findings.find(f: Findings, number: u64) -> Option<Finding> {

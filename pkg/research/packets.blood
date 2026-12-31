@@ -71,10 +71,10 @@ pub fn packets_outcome(text: str) -> Outcome {
         return o
     }
     talks.sort_by { x, y => y.packets.cmp(x.packets) }
-    let rows: Vec<Vec<Span>> = []
+    let rows: Vec<Vec<exon.page.Span>> = []
     for t in talks {
         if rows.len() == SHOWN_TALKS { break }
-        rows.push([span(.Strong, t.from), span(.Plain, t.to), span(.Good, t.what), span(.Plain, count(t.packets, "packet")), span(.Faint, "${t.bytes} bytes")])
+        rows.push([exon.page.span(.Strong, t.from), exon.page.span(.Plain, t.to), exon.page.span(.Good, t.what), exon.page.span(.Plain, exon.page.count(t.packets, "packet")), exon.page.span(.Faint, "${t.bytes} bytes")])
     }
     o.page.table(rows)
     if talks.len() > SHOWN_TALKS { o.page.line(.Faint, "  and ${talks.len() - SHOWN_TALKS} more") }
@@ -85,7 +85,7 @@ pub fn packets_outcome(text: str) -> Outcome {
         if names.len() > SHOWN_NAMES { o.page.line(.Faint, "  and ${names.len() - SHOWN_NAMES} more") }
     }
     for i in 0..std.num.min(clear.len(), 10) { o.note(.Medium, clear[i]) }
-    o.summary = "${count(packets, "packet")} in ${count(talks.len(), "conversation")} over ${(last - first).to_u64()} s"
+    o.summary = "${exon.page.count(packets, "packet")} in ${exon.page.count(talks.len(), "conversation")} over ${(last - first).to_u64()} s"
     o
 }
 
@@ -120,7 +120,7 @@ priv fn asked_name(rest: str) -> Option<str> {
     for i in 0..words.len() {
         if words[i].ends_with("?") && words[i].len() > 1 && i + 1 < words.len() && std.text.is_ascii_upper(words[i].byte(0)) {
             let name = words[i + 1].clone()
-            if name.ends_with(".") && name.len() > 1 { return .Some(clean(name[0..name.len() - 1])) }
+            if name.ends_with(".") && name.len() > 1 { return .Some(exon.page.clean(name[0..name.len() - 1])) }
         }
     }
     .None

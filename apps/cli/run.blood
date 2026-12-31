@@ -106,7 +106,7 @@ pub struct Paint { pub on: bool }
 pub fn Paint.accent(p: Paint, s: str) -> str { p.wrap("1;33", s) }
 pub fn Paint.faint(p: Paint, s: str) -> str { p.wrap("90", s) }
 pub fn Paint.danger(p: Paint, s: str) -> str { p.wrap("31", s) }
-pub fn Paint.ink(p: Paint, ink: exon.research.Ink, s: str) -> str {
+pub fn Paint.ink(p: Paint, ink: exon.page.Ink, s: str) -> str {
     match ink {
         .Plain => s.clone()
         .Strong => p.wrap("1", s)

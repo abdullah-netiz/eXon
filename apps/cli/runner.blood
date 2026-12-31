@@ -91,25 +91,25 @@ pub fn begin(open: Option<OpenCase>, module: str, target: str, command: str) -> 
 
 /// Shows the result, and keeps it if there is a case.
 pub fn finish(job: Job, o: exon.research.Outcome) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
-    let page = exon.research.Page.new()
-    page.lines.push([exon.research.span(.Strong, "${job.module}  ${job.target}")])
+    let page = exon.page.Page.new()
+    page.lines.push([exon.page.span(.Strong, "${job.module}  ${job.target}")])
     page.gap()
     for line in o.page.lines { page.lines.push(line.clone()) }
     if !o.notes.is_empty() {
         page.gap()
         page.line(.Strong, "  Worth a look")
-        let rows: Vec<Vec<exon.research.Span>> = []
+        let rows: Vec<Vec<exon.page.Span>> = []
         for i in 0..o.notes.len() {
             let n = o.notes[i].clone()
-            let ink: exon.research.Ink = match n.severity {
+            let ink: exon.page.Ink = match n.severity {
                 .Info => .Faint
                 .Low => .Plain
                 .Medium => .Warn
                 .High | .Critical => .Bad
             }
-            let row: Vec<exon.research.Span> = [exon.research.span(ink, n.severity.name()), exon.research.span(.Plain, n.text)]
+            let row: Vec<exon.page.Span> = [exon.page.span(ink, n.severity.name()), exon.page.span(.Plain, n.text)]
             // The number is how `exon finding add --from` refers to it.
-            if job.number > 0 { rows.push([exon.research.span(.Faint, "${job.number}.${i + 1}"), row[0].clone(), row[1].clone()]) } else { rows.push(row) }
+            if job.number > 0 { rows.push([exon.page.span(.Faint, "${job.number}.${i + 1}"), row[0].clone(), row[1].clone()]) } else { rows.push(row) }
         }
         page.table(rows)
     }
@@ -242,7 +242,7 @@ pub fn status_of(exit: std.sys.Exit) -> u8 {
 
 // Showing
 
-pub fn show_page(page: exon.research.Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
+pub fn show_page(page: exon.page.Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { std.sys.IoError } {
     let on_screen = std.sys.Stdio.is_tty(1)
     let paint = Paint { on: on_screen && std.sys.Env.var_non_empty("NO_COLOR") is .None }
     // Into a file or another program, lines stay whole.

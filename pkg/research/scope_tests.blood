@@ -103,9 +103,3 @@ test "a scan of a range leaves out what is excluded" {
     assert [n.text() for n in c.excluded_within(net("10.0.0.0/24"))] == ["10.0.0.1", "10.0.0.128/25"]
     assert c.excluded_names() == ["pay.example.com"]
 }
-
-test "text from outside can't take over the terminal" {
-    assert clean("a\x1b[31mb\x07\r\nc\td") == "a[31mbc d"
-    assert clean("x\u{202E}gnp.exe") == "xgnp.exe"
-    assert short("abcdefgh", 6) == "abc..." && short("abc", 6) == "abc"
-}

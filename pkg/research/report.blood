@@ -5,7 +5,7 @@ namespace exon.research
 /// which must not turn into links, pictures or HTML in someone's report.
 pub fn literal(text: str) -> str {
     let out = ""
-    for c in clean(text).chars() {
+    for c in exon.page.clean(text).chars() {
         match c {
             '&' => out.push("&amp;")
             '<' => out.push("&lt;")
@@ -60,7 +60,7 @@ pub fn report(c: Case, findings: Vec<Finding>, runs: Vec<Run>, today: std.time.D
     out.push("\n## What was done\n\n")
     if runs.is_empty() { out.push("No runs were recorded.\n") } else {
         out.push("Times are in UTC. Refused runs never reached their target.\n\n| Run | Time | Module | Target | Result |\n|---|---|---|---|---|\n")
-        for r in runs { out.push("| ${r.number} | ${literal(r.at.replace("T", " ").replace("Z", ""))} | ${literal(r.module)} | ${literal(r.target)} | ${literal(short(r.state(), 160))} |\n") }
+        for r in runs { out.push("| ${r.number} | ${literal(r.at.replace("T", " ").replace("Z", ""))} | ${literal(r.module)} | ${literal(r.target)} | ${literal(exon.page.short(r.state(), 160))} |\n") }
     }
     out
 }

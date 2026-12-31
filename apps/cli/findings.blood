@@ -48,7 +48,7 @@ priv fn find_finding(folder: exon.research.Folder, args: [str], verb: str) -> ex
     fail Refusal { message: "there is no finding $number. Try `exon finding`." }
 }
 
-priv fn ink_of(s: exon.research.Severity) -> exon.research.Ink {
+priv fn ink_of(s: exon.research.Severity) -> exon.page.Ink {
     match s {
         .Info => .Faint
         .Low => .Plain
@@ -63,22 +63,22 @@ priv fn list_findings(folder: exon.research.Folder) needs { std.sys.Env, std.sys
         say("No findings yet. Add one with: exon finding add 'Redis has no password' --severity high --target 10.0.0.5")?
         return
     }
-    let page = exon.research.Page.new()
+    let page = exon.page.Page.new()
     page.table([[
-        exon.research.span(.Strong, "${f.number}"), exon.research.span(if f.status is .Open { ink_of(f.severity) } else { .Faint }, f.severity.name())
-        exon.research.span(.Faint, if f.status is .Open { "" } else { f.status.name() }), exon.research.span(.Faint, f.target), exon.research.span(.Plain, f.title)
+        exon.page.span(.Strong, "${f.number}"), exon.page.span(if f.status is .Open { ink_of(f.severity) } else { .Faint }, f.severity.name())
+        exon.page.span(.Faint, if f.status is .Open { "" } else { f.status.name() }), exon.page.span(.Faint, f.target), exon.page.span(.Plain, f.title)
     ] for f in list])
     show_page(page)?
 }
 
 priv fn show_finding(f: exon.research.Finding) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails { std.sys.IoError } {
-    let page = exon.research.Page.new()
+    let page = exon.page.Page.new()
     page.line(.Strong, "${f.number}. ${f.title}")
-    let rows: Vec<Vec<exon.research.Span>> = [[exon.research.span(.Faint, "severity"), exon.research.span(ink_of(f.severity), f.severity.name())], [exon.research.span(.Faint, "status"), exon.research.span(.Plain, f.status.name())]]
-    if !f.target.is_empty() { rows.push([exon.research.span(.Faint, "target"), exon.research.span(.Plain, f.target)]) }
-    if !f.found.is_empty() { rows.push([exon.research.span(.Faint, "found"), exon.research.span(.Plain, f.found)]) }
-    if f.run > 0 { rows.push([exon.research.span(.Faint, "run"), exon.research.span(.Plain, "${f.run}  (exon case show ${f.run})")]) }
-    if !f.references.is_empty() { rows.push([exon.research.span(.Faint, "see"), exon.research.span(.Plain, std.text.join(f.references, ", "))]) }
+    let rows: Vec<Vec<exon.page.Span>> = [[exon.page.span(.Faint, "severity"), exon.page.span(ink_of(f.severity), f.severity.name())], [exon.page.span(.Faint, "status"), exon.page.span(.Plain, f.status.name())]]
+    if !f.target.is_empty() { rows.push([exon.page.span(.Faint, "target"), exon.page.span(.Plain, f.target)]) }
+    if !f.found.is_empty() { rows.push([exon.page.span(.Faint, "found"), exon.page.span(.Plain, f.found)]) }
+    if f.run > 0 { rows.push([exon.page.span(.Faint, "run"), exon.page.span(.Plain, "${f.run}  (exon case show ${f.run})")]) }
+    if !f.references.is_empty() { rows.push([exon.page.span(.Faint, "see"), exon.page.span(.Plain, std.text.join(f.references, ", "))]) }
     page.table(rows)
     for part in [f.details.clone(), if f.fix.is_empty() { "" } else { "What to do: ${f.fix}" }] {
         if part.is_empty() { continue }
@@ -91,7 +91,7 @@ priv fn show_finding(f: exon.research.Finding) needs { std.sys.Env, std.sys.Stdi
 priv fn add_finding(folder: exon.research.Folder, args: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
     let a = Args.read(args, [], ["--from", "--severity", "--target", "--details", "--fix", "--see", "--run"])?
     let f = exon.research.Finding {
-        number: 0, title: exon.research.clean(std.text.join(a.words, " ")), severity: .Medium, status: .Open, target: exon.research.clean(a.value("--target")), found: "${today()}"
+        number: 0, title: exon.page.clean(std.text.join(a.words, " ")), severity: .Medium, status: .Open, target: exon.page.clean(a.value("--target")), found: "${today()}"
         run: if a.value("--run").is_empty() { 0 } else { std.num.parse_u64(a.value("--run")) ?? 0 }, details: a.value("--details"), fix: a.value("--fix"), references: a.all("--see")
     }
     if !a.value("--from").is_empty() {
@@ -161,7 +161,7 @@ pub fn write_report(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.
     let runs = exon.research.read_runs(read_text_file(open.folder.runs_file())?)
     let file = if a.value("--out").is_empty() { open.folder.report_file() } else { a.value("--out") }
     std.sys.Fs.write_atomic(file, std.bytes.of_str(exon.research.report(open.case, findings, runs, today())).view_of())?
-    say("Wrote $file: ${exon.research.count(findings.len(), "finding")}, ${exon.research.count(runs.len(), "run")}.")?
+    say("Wrote $file: ${exon.page.count(findings.len(), "finding")}, ${exon.page.count(runs.len(), "run")}.")?
     if open.case.permission.is_empty() { say("It says that no permission was recorded. Add it with: exon case edit")? }
     0
 }

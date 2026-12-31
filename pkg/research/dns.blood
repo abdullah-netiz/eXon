@@ -79,7 +79,7 @@ pub fn Answers.outcome(a: Answers, t: Target) -> Outcome {
     if first == "no reply" || first == "SERVFAIL" || first == "REFUSED" {
         return Outcome.failure(if first == "no reply" { "the DNS server did not answer" } else { "the DNS server answered $first" })
     }
-    let rows: Vec<Vec<Span>> = []
+    let rows: Vec<Vec<exon.page.Span>> = []
     let shown: Vec<Record> = []
     for r in a.records {
         // An alias comes back with every question.
@@ -87,11 +87,11 @@ pub fn Answers.outcome(a: Answers, t: Target) -> Outcome {
         if [s.clone() for s in shown if s.name == r.name && s.kind == r.kind && s.value == r.value].len() > 0 { continue }
         shown.push(r.clone())
         let other = t is .Name(name) && std.text.ascii_lower_str(r.name) != name
-        rows.push([span(.Strong, r.kind), span(.Plain, if other { "${r.name}  ${r.value}" } else { r.value }), span(.Faint, r.ttl)])
+        rows.push([exon.page.span(.Strong, r.kind), exon.page.span(.Plain, if other { "${r.name}  ${r.value}" } else { r.value }), exon.page.span(.Faint, r.ttl)])
     }
     o.page.table(rows)
     if rows.is_empty() { o.page.line(.Faint, "  no records") }
-    o.summary = if first == "NXDOMAIN" { "the name does not exist" } else { count(shown.len(), "record") }
+    o.summary = if first == "NXDOMAIN" { "the name does not exist" } else { exon.page.count(shown.len(), "record") }
     if t is .Name(name) { a.remarks(name, first, mut o) }
     o
 }

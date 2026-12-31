@@ -75,7 +75,7 @@ pub fn read_ports(text: str) -> str fails { Refused } {
 }
 
 priv fn attr(t: xml.Token, buf: [u8], name: str) -> str {
-    if t.attr(buf, name) is .Some(a) { clean(a.value(buf)) } else { "" }
+    if t.attr(buf, name) is .Some(a) { exon.page.clean(a.value(buf)) } else { "" }
 }
 
 /// Reads as much as there is: a scan that was stopped leaves the document without its end.
@@ -148,7 +148,7 @@ pub fn read_progress(text: str) -> Option<(str, str)> {
     if end == 0 { return .None }
     let task = between(rest[0..end].clone(), "task=\"", "\"")
     let share = between(rest[0..end].clone(), "percent=\"", "\"")
-    if task.is_empty() || share.is_empty() { .None } else { .Some((clean(task), "${share[0..(share.find(".") ?? share.len())]}%")) }
+    if task.is_empty() || share.is_empty() { .None } else { .Some((exon.page.clean(task), "${share[0..(share.find(".") ?? share.len())]}%")) }
 }
 
 priv fn between(text: str, open: str, close: str) -> str {
@@ -165,8 +165,8 @@ pub fn Scan.ports_outcome(s: Scan, before: Option<Scan>) -> Outcome {
     let o = Outcome.new()
     let open: u64 = 0
     for h in s.hosts {
-        o.page.lines.push([span(.Strong, "  ${h.address}"), span(.Faint, if h.name.is_empty() { "" } else { "  ${h.name}" })])
-        let rows: Vec<Vec<Span>> = []
+        o.page.lines.push([exon.page.span(.Strong, "  ${h.address}"), exon.page.span(.Faint, if h.name.is_empty() { "" } else { "  ${h.name}" })])
+        let rows: Vec<Vec<exon.page.Span>> = []
         let quiet: u64 = 0
         for p in h.ports {
             // Closed ports are the normal case; a filtered one is only counted.
@@ -175,16 +175,16 @@ pub fn Scan.ports_outcome(s: Scan, before: Option<Scan>) -> Outcome {
                 continue
             }
             open += 1
-            rows.push([span(.Good, "${p.number}/${p.protocol}"), span(.Plain, p.service), span(.Faint, p.product)])
+            rows.push([exon.page.span(.Good, "${p.number}/${p.protocol}"), exon.page.span(.Plain, p.service), exon.page.span(.Faint, p.product)])
             exposure(h.address, p, mut o)
         }
         o.page.table(rows)
-        if quiet > 0 { o.page.line(.Faint, "  ${count(quiet, "more port")} closed or filtered") }
+        if quiet > 0 { o.page.line(.Faint, "  ${exon.page.count(quiet, "more port")} closed or filtered") }
         if rows.is_empty() && quiet == 0 { o.page.line(.Faint, "  no open ports found") }
     }
     if s.hosts.is_empty() { o.page.line(.Faint, "  nothing answered") }
     if !s.trouble.is_empty() { o.page.line(.Bad, "  ${s.trouble}") }
-    o.summary = if s.hosts.is_empty() { "nothing answered" } else if s.hosts.len() == 1 { count(open, "open port") } else { "${count(open, "open port")} on ${count(s.hosts.len(), "host")}" }
+    o.summary = if s.hosts.is_empty() { "nothing answered" } else if s.hosts.len() == 1 { exon.page.count(open, "open port") } else { "${exon.page.count(open, "open port")} on ${exon.page.count(s.hosts.len(), "host")}" }
     if !s.finished { o.summary = "${o.summary}, stopped early" }
     if before is .Some(old) && s.finished && old.finished { changes(old, s, mut o) }
     o
@@ -238,12 +238,12 @@ pub fn Scan.devices_outcome(s: Scan, neighbours: Vec<Neighbour>) -> Outcome {
         if !known { hosts.push(Host { address: n.address.clone(), name: "", mac: n.mac.clone(), maker: n.maker.clone(), ports: [] }) }
     }
     hosts.sort_by { a, b => address_order(a.address, b.address) }
-    let rows: Vec<Vec<Span>> = []
-    for h in hosts { rows.push([span(.Good, h.address), span(.Plain, h.name), span(.Faint, h.mac), span(.Faint, h.maker)]) }
+    let rows: Vec<Vec<exon.page.Span>> = []
+    for h in hosts { rows.push([exon.page.span(.Good, h.address), exon.page.span(.Plain, h.name), exon.page.span(.Faint, h.mac), exon.page.span(.Faint, h.maker)]) }
     o.page.table(rows)
     if hosts.is_empty() { o.page.line(.Faint, "  nothing answered") }
     if !s.trouble.is_empty() { o.page.line(.Bad, "  ${s.trouble}") }
-    o.summary = if hosts.is_empty() { "nothing answered" } else { count(hosts.len(), "device") }
+    o.summary = if hosts.is_empty() { "nothing answered" } else { exon.page.count(hosts.len(), "device") }
     if !s.finished { o.summary = "${o.summary}, stopped early" }
     o
 }
@@ -271,7 +271,7 @@ pub fn read_neighbours(text: str, within: Net, exclude: Vec<Net>, makers: str) -
             let mac = entry.opt_str("lladdr")? ?? ""
             let .Some(net) = Net.parse(address) else { continue }
             if mac.is_empty() || !within.holds(net) || (exclude.any { e => e.holds(net) }) { continue }
-            out.push(Neighbour { address: net.text(), mac: clean(mac), maker: maker_of(mac, makers) })
+            out.push(Neighbour { address: net.text(), mac: exon.page.clean(mac), maker: maker_of(mac, makers) })
         }
     } catch { std.json.Bad { .. } => return [] }
     out
@@ -292,5 +292,5 @@ pub fn maker_of(mac: str, makers: str) -> str {
     let at = makers.find("\n$prefix ") ?? makers.len()
     if at == makers.len() { return "" }
     let rest = makers[at + 8..makers.len()].clone()
-    clean(rest[0..(rest.find("\n") ?? rest.len())])
+    exon.page.clean(rest[0..(rest.find("\n") ?? rest.len())])
 }

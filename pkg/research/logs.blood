@@ -60,14 +60,14 @@ pub fn logs_outcome(lines: Vec<str>, find: str) -> Outcome {
         }
         if read_request(line) is .Some(r) {
             visitors.add(r.0)
-            pages.add(short(r.1, 100))
+            pages.add(exon.page.short(r.1, 100))
             statuses.add("${r.2[0..1]}xx")
             if r.2.starts_with("5") { errors += 1 }
             let asked = std.text.ascii_lower_str(r.1)
             for (sign, what) in PROBES {
                 if asked.contains(sign) {
                     probing += 1
-                    if probes.len() < 8 { probes.push((r.0.clone(), what.clone(), short(r.1, 90))) }
+                    if probes.len() < 8 { probes.push((r.0.clone(), what.clone(), exon.page.short(r.1, 90))) }
                     break
                 }
             }
@@ -83,11 +83,11 @@ pub fn logs_outcome(lines: Vec<str>, find: str) -> Outcome {
             }
         }
     }
-    let overview: Vec<Vec<Span>> = [[span(.Faint, "lines"), span(.Plain, "${lines.len()}")], [span(.Faint, "errors"), span(if errors > 0 { .Warn } else { .Plain }, "$errors")]]
+    let overview: Vec<Vec<exon.page.Span>> = [[exon.page.span(.Faint, "lines"), exon.page.span(.Plain, "${lines.len()}")], [exon.page.span(.Faint, "errors"), exon.page.span(if errors > 0 { .Warn } else { .Plain }, "$errors")]]
     o.page.table(overview)
     if !want.is_empty() {
-        part(mut o, "${count(found, "line")} with `$find`${if found > hits.len() { ", the last ${hits.len()}" } else { "" }}")
-        for h in hits { o.page.line(.Plain, "  ${short(h, 400)}") }
+        part(mut o, "${exon.page.count(found, "line")} with `$find`${if found > hits.len() { ", the last ${hits.len()}" } else { "" }}")
+        for h in hits { o.page.line(.Plain, "  ${exon.page.short(h, 400)}") }
     }
     ranking(mut o, "Busiest visitors", visitors)
     ranking(mut o, "Most requested", pages)
@@ -96,20 +96,20 @@ pub fn logs_outcome(lines: Vec<str>, find: str) -> Outcome {
     ranking(mut o, "Names they tried", tried)
     if !logins.is_empty() {
         part(mut o, "Logins")
-        let rows: Vec<Vec<Span>> = []
-        for i in logins.len() - std.num.min(logins.len(), 10)..logins.len() { rows.push([span(.Good, logins[i].0), span(.Plain, logins[i].1)]) }
+        let rows: Vec<Vec<exon.page.Span>> = []
+        for i in logins.len() - std.num.min(logins.len(), 10)..logins.len() { rows.push([exon.page.span(.Good, logins[i].0), exon.page.span(.Plain, logins[i].1)]) }
         o.page.table(rows)
     }
     if !probes.is_empty() {
         part(mut o, "Requests that look like an attack")
-        o.page.table([[span(.Bad, p.0), span(.Plain, p.1), span(.Faint, p.2)] for p in probes])
-        o.note(.Low, "${count(probing, "request")} that look like an attack, for example from ${probes[0].0}")
+        o.page.table([[exon.page.span(.Bad, p.0), exon.page.span(.Plain, p.1), exon.page.span(.Faint, p.2)] for p in probes])
+        o.note(.Low, "${exon.page.count(probing, "request")} that look like an attack, for example from ${probes[0].0}")
     }
     if visitors.names.is_empty() { ranking(mut o, "Most talkative programs", programs) }
     for (address, n) in failed.top(5) { if n >= GUESSING { o.note(.Medium, "$n failed logins from $address: someone is guessing passwords") } }
     for l in logins { if l.2 { o.note(.High, "${l.0} logged in from ${l.1} after many failures from there: the password may have been guessed") } }
-    o.summary = "${count(lines.len(), "line")}, ${count(errors, "error")}"
-    if !want.is_empty() { o.summary = "$found with `$find` in ${count(lines.len(), "line")}" }
+    o.summary = "${exon.page.count(lines.len(), "line")}, ${exon.page.count(errors, "error")}"
+    if !want.is_empty() { o.summary = "$found with `$find` in ${exon.page.count(lines.len(), "line")}" }
     o
 }
 
@@ -123,7 +123,7 @@ priv fn part(mut o: Outcome, title: str) {
 priv fn ranking(mut o: Outcome, title: str, t: Tally) {
     if t.names.is_empty() { return }
     part(mut o, title)
-    o.page.table([[span(.Good, "$n"), span(.Plain, name)] for (name, n) in t.top(6)])
+    o.page.table([[exon.page.span(.Good, "$n"), exon.page.span(.Plain, name)] for (name, n) in t.top(6)])
 }
 
 /// The visitor, path and status in an access log line:
@@ -159,7 +159,7 @@ pub fn read_login(line: str) -> Option<LoginLine> {
     if from <= start { return .None }
     let user = body[start + 5..from].clone()
     if user.starts_with("invalid user ") { user = user[13..user.len()].clone() }
-    .Some(LoginLine { user: clean(user), address: clean(body[from + 6..body.len()].clone().split(" ")[0]), ok })
+    .Some(LoginLine { user: exon.page.clean(user), address: exon.page.clean(body[from + 6..body.len()].clone().split(" ")[0]), ok })
 }
 
 /// The message of a line written by `program` (`sshd[12]:` or `sshd-session[12]:`), or nothing.
@@ -180,5 +180,5 @@ priv fn program_of(line: str) -> Option<str> {
     let words = [w.clone() for w in line[0..end].clone().split(" ") if !w.is_empty()]
     if words.len() < 3 || words.len() > 5 { return .None }
     let last = words[words.len() - 1].clone()
-    .Some(clean(last[0..(last.find("[") ?? last.len())]))
+    .Some(exon.page.clean(last[0..(last.find("[") ?? last.len())]))
 }

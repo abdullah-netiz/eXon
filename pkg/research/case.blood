@@ -125,7 +125,7 @@ pub fn Case.check(c: Case) fails { Refused } {
 
 priv fn text_field(f: toml.Entry) -> str fails { Refused } {
     let .Str(s) = f.value else { fail Refused { message: "`${f.key}` must be text in quotes" } }
-    clean(s)
+    exon.page.clean(s)
 }
 
 priv fn rules_field(f: toml.Entry) -> Vec<Rule> fails { Refused } {
@@ -231,7 +231,7 @@ pub fn Case.time_left(c: Case, today: std.time.Date) -> str {
     if c.from is .Some(first) && today < first { return "starts $first" }
     if today > c.until { return "ended ${c.until}" }
     let days = (std.time.days_from_civil(c.until) - std.time.days_from_civil(today)).to_u64()
-    if days == 0 { "last day" } else { "${count(days, "day")} left" }
+    if days == 0 { "last day" } else { "${exon.page.count(days, "day")} left" }
 }
 
 pub fn Case.is_open(c: Case, today: std.time.Date) -> bool { today <= c.until && !(c.from is .Some(first) && today < first) }

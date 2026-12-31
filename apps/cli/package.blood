@@ -7,6 +7,7 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio, .Tty]
     deps: [
         Dep { name: "exon.keywords", caps: [] }
+        Dep { name: "exon.page", caps: [] }
         Dep { name: "exon.reach", caps: [.Clock, .Net, .Process] }
         Dep { name: "exon.research", caps: [] }
         Dep { name: "exon.servers", caps: [] }

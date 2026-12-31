@@ -19,7 +19,7 @@ pub fn hash(args: [str]) -> u8
     let files: Vec<str> = []
     let closed: u64 = 0
     for w in a.words { closed += collect(w, mut files)? }
-    if closed > 0 { std.sys.Stdio.eprintln("exon: ${exon.research.count(closed, "folder")} may not be opened and ${if closed == 1 { "was" } else { "were" }} left out") }
+    if closed > 0 { std.sys.Stdio.eprintln("exon: ${exon.page.count(closed, "folder")} may not be opened and ${if closed == 1 { "was" } else { "were" }} left out") }
     if files.is_empty() { fail Refusal { message: "there are no files in ${a.words[0]}" } }
     let known: Option<Vec<exon.research.Fingerprint>> = .None
     if !a.value("--known").is_empty() {
@@ -34,9 +34,9 @@ pub fn hash(args: [str]) -> u8
     let single = files.len() == 1 && known is .None && a.value("--save").is_empty() && files[0] == a.words[0]
     if !expected.is_empty() && !single { fail Refusal { message: "--is compares one file" } }
     if !expected.is_empty() && exon.research.digest_kind(expected) is .None { fail Refusal { message: "`$expected` is not a fingerprint. An MD5, SHA-1 or SHA-2 one has 32 to 128 of the characters 0-9 and a-f." } }
-    let job = begin(usable(open_case(paths)?, today()), "hash", exon.research.clean(std.text.join(a.words, " ")), "sha256sum")?
+    let job = begin(usable(open_case(paths)?, today()), "hash", exon.page.clean(std.text.join(a.words, " ")), "sha256sum")?
     let prints = sums("sha256sum", files)?
-    if prints.len() != files.len() { std.sys.Stdio.eprintln("exon: ${exon.research.count(files.len() - prints.len(), "file")} could not be read") }
+    if prints.len() != files.len() { std.sys.Stdio.eprintln("exon: ${exon.page.count(files.len() - prints.len(), "file")} could not be read") }
     if prints.is_empty() {
         write_down(job, exon.research.Outcome.failure("nothing could be read"))?
         return 1
@@ -97,7 +97,7 @@ priv fn collect(path: str, mut into: Vec<str>) -> u64 needs { std.sys.Fs } fails
     while waiting.try_pop() is .Some(at) {
         let kind = try { if first { std.sys.Fs.stat(at)?.kind } else { std.sys.Fs.lstat(at)?.kind } } catch {
             std.sys.IoError { kind, .. } => {
-                if first { fail Refusal { message: "can't read ${exon.research.clean(at)}: ${describe(kind)}" } }
+                if first { fail Refusal { message: "can't read ${exon.page.clean(at)}: ${describe(kind)}" } }
                 // Gone since its folder was listed.
                 continue
             }
@@ -105,7 +105,7 @@ priv fn collect(path: str, mut into: Vec<str>) -> u64 needs { std.sys.Fs } fails
         if kind is .Dir {
             let entries = try { std.sys.Fs.list(at)? } catch {
                 std.sys.IoError { kind, .. } => {
-                    if first { fail Refusal { message: "can't open ${exon.research.clean(at)}: ${describe(kind)}" } }
+                    if first { fail Refusal { message: "can't open ${exon.page.clean(at)}: ${describe(kind)}" } }
                     closed += 1
                     continue
                 }
@@ -114,7 +114,7 @@ priv fn collect(path: str, mut into: Vec<str>) -> u64 needs { std.sys.Fs } fails
             for i in 0..entries.len() { waiting.push(std.path.join(at, entries[entries.len() - 1 - i].name)) }
         } else if kind is .File {
             into.push(at)
-            if into.len() > MOST_FILES { fail Refusal { message: "there are more than $MOST_FILES files in ${exon.research.clean(path)}. Take a smaller part." } }
+            if into.len() > MOST_FILES { fail Refusal { message: "there are more than $MOST_FILES files in ${exon.page.clean(path)}. Take a smaller part." } }
         }
         first = false
     }
@@ -147,7 +147,7 @@ pub fn logs(args: [str]) -> u8
             if answer.code != 0 && answer.text.is_empty() { fail Refusal { message: "$file can't be read" } }
             for line in answer.text.lines() { lines.push(line.clone()) }
         }
-        source = exon.research.clean(std.text.join(a.words, " "))
+        source = exon.page.clean(std.text.join(a.words, " "))
     }
     let job = begin(usable(open_case(paths)?, today()), "logs", source, "")?
     let o = exon.research.logs_outcome(lines, a.value("--find"))
