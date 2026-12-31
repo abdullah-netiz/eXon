@@ -8,6 +8,7 @@ pub const MIN_FONT: f32 = 7.0
 pub const MAX_FONT: f32 = 32.0
 pub const USUAL_FONT: f32 = 12.5
 priv const MAX_SCROLLBACK: u64 = 200_000
+priv const MAX_SECONDS: f32 = 86_400.0
 
 /// What makes it feel like an old machine, each from 0 (off) to 1.
 @derive(Copy, Eq, Show)
@@ -16,6 +17,19 @@ pub struct Effects {
     pub glow: f32 = 0.6
     /// The volume of the startup sound.
     pub sound: f32 = 0.5
+    /// The volume of notices.
+    pub notice_sound: f32 = 0.3
+}
+
+/// What EXON tells you about terminals you aren't looking at.
+@derive(Copy, Eq, Show)
+pub struct Notices {
+    pub style: exon.boot.Style = .Glitch
+    pub bell: bool = true
+    /// A command that took this many seconds is worth telling about; 0 is never.
+    pub commands: u64 = 10
+    /// Also through the desktop, while another program has the keyboard.
+    pub desktop: bool = true
 }
 
 @derive(Eq, Show)
@@ -42,13 +56,14 @@ pub struct Settings {
     pub assistant: Assistant
     /// Whether EXON notes the commands that are run, for its search.
     pub history: bool
+    pub notices: Notices
     pub keys: exon.commands.Keymap
 }
 
 pub fn Settings.usual() -> Settings {
     Settings {
         colors: exon.theme.Colors {}, effects: Effects {}, startup: .Glitch, font_size: USUAL_FONT, cursor_blink: true, scrollback: 10_000
-        show_panels: true, docks: Docks.usual(), assistant: Assistant { provider: .ClaudeCode, model: "", command: [] }, history: true, keys: exon.commands.Keymap.usual()
+        show_panels: true, docks: Docks.usual(), assistant: Assistant { provider: .ClaudeCode, model: "", command: [] }, history: true, notices: Notices {}, keys: exon.commands.Keymap.usual()
     }
 }
 
@@ -69,7 +84,7 @@ pub fn read(text: str) -> Loaded {
     let .Table(entries) = doc else { return out }
     for e in entries {
         match e.key {
-            "colors" | "effects" | "text" | "panels" | "assistant" | "history" | "keys" => {
+            "colors" | "effects" | "text" | "panels" | "assistant" | "history" | "notices" | "keys" => {
                 let .Table(fields) = e.value else {
                     out.problems.push("${e.key}: expected a [${e.key}] section")
                     continue
@@ -91,12 +106,7 @@ priv struct Wrong { message: str }
 
 priv fn apply(mut s: Settings, path: str, v: toml.Value) fails { Wrong } {
     match path {
-        "startup" => s.startup = match text_of(v)? {
-            "glitch" => .Glitch
-            "still" => .Still
-            "off" => .Off
-            _ => fail Wrong { message: "use glitch, still or off" }
-        }
+        "startup" => s.startup = style_of(v)?
         "colors.theme" => {
             let name = text_of(v)?
             let names = exon.theme.builtin_names()
@@ -111,6 +121,11 @@ priv fn apply(mut s: Settings, path: str, v: toml.Value) fails { Wrong } {
         "effects.scanlines" => s.effects.scanlines = number_of(v, 0.0, 1.0)?
         "effects.glow" => s.effects.glow = number_of(v, 0.0, 1.0)?
         "effects.sound" => s.effects.sound = number_of(v, 0.0, 1.0)?
+        "effects.notice_sound" => s.effects.notice_sound = number_of(v, 0.0, 1.0)?
+        "notices.style" => s.notices.style = style_of(v)?
+        "notices.bell" => s.notices.bell = flag_of(v)?
+        "notices.commands" => s.notices.commands = number_of(v, 0.0, MAX_SECONDS)?.to_u64()
+        "notices.desktop" => s.notices.desktop = flag_of(v)?
         "text.size" => s.font_size = number_of(v, MIN_FONT, MAX_FONT)?
         "text.cursor_blink" => s.cursor_blink = flag_of(v)?
         "text.scrollback" => s.scrollback = number_of(v, 0.0, MAX_SCROLLBACK.to_f32())?.to_u64()
@@ -164,6 +179,15 @@ priv fn Loaded.read_keys(mut out: Loaded, fields: Vec<toml.Entry>) {
 priv fn text_of(v: toml.Value) -> str fails { Wrong } {
     let .Str(s) = v else { fail Wrong { message: "put the value in quotes" } }
     s.clone()
+}
+
+priv fn style_of(v: toml.Value) -> exon.boot.Style fails { Wrong } {
+    match text_of(v)? {
+        "glitch" => .Glitch
+        "still" => .Still
+        "off" => .Off
+        _ => fail Wrong { message: "use glitch, still or off" }
+    }
 }
 
 priv fn flag_of(v: toml.Value) -> bool fails { Wrong } {
@@ -225,7 +249,10 @@ pub fn change(text: str, c: Change) -> str fails { toml.EditError } {
             let two = set(one, "colors.brightness", number(t.lightness))?
             set(two, "colors.blend", number(t.unify))?
         }
-        .Effects(e) => set(set(set(base, "effects.scanlines", number(e.scanlines))?, "effects.glow", number(e.glow))?, "effects.sound", number(e.sound))?
+        .Effects(e) => {
+            let light = set(set(base, "effects.scanlines", number(e.scanlines))?, "effects.glow", number(e.glow))?
+            set(set(light, "effects.sound", number(e.sound))?, "effects.notice_sound", number(e.notice_sound))?
+        }
         .FontSize(size) => set(base, "text.size", number(size))?
         .Docks(d) => set(set(base, "panels.left", names(d.left))?, "panels.right", names(d.right))?
         .Key { action, chord } => set(base, "keys.${action.name()}", toml.format_toml_string(if chord is .Some(k) { k.text() } else { "" }))?
@@ -265,6 +292,14 @@ blend = 0.35                # how far terminal colors lean to the theme: 0 to 1
 scanlines = 0.3             # lines of an old screen: 0 is off, 1 is strong
 glow = 0.6                  # soft light around what matters: 0 is off, 1 is strong
 sound = 0.5                 # the glitch you hear with the opening animation: 0 is silent
+notice_sound = 0.3          # the short one of a notice
+
+[notices]
+# About terminals you aren't looking at: they glitch in at the top right.
+style = "glitch"            # glitch, still or off
+bell = true                 # when a program rings the bell
+commands = 10               # when a command ends that took this many seconds; 0 is never
+desktop = true              # through your desktop too, while you are in another program
 
 [text]
 size = 12.5

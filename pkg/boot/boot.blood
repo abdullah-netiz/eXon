@@ -138,20 +138,20 @@ priv fn noise(seed: u64, step: u64, density: f32) -> Vec<Row> {
 /// Each character has its own moment to lock, so the logo settles in patches rather than a wipe.
 priv fn resolve(seed: u64, step: u64, locked: f32) -> Vec<Row> {
     let rows: Vec<Row> = []
-    for r in 0..LOGO.len() {
-        let text = ""
-        let c: u64 = 0
-        for ch in LOGO[r].chars() {
-            if ch == ' ' || chance(hash(seed, r, c, 2)) < locked {
-                std.text.push_scalar(mut text, ch)
-            } else {
-                text.push(scramble(seed, step, r, c))
-            }
-            c += 1
-        }
-        rows.push(Row { text, shift: slip(seed, step, r, 5) })
-    }
+    for r in 0..LOGO.len() { rows.push(Row { text: settle(LOGO[r], seed, step, r, locked), shift: slip(seed, step, r, 5) }) }
     rows
+}
+
+/// A line of text on its way out of the noise, for anything that should look like the startup. At
+/// `locked` 0 it is all noise and at 1 it is `text`. Every character keeps its place.
+pub fn settle(text: str, seed: u64, step: u64, row: u64, locked: f32) -> str {
+    let out = ""
+    let c: u64 = 0
+    for ch in text.chars() {
+        if ch == ' ' || chance(hash(seed, row, c, 2)) < locked { std.text.push_scalar(mut out, ch) } else { out.push(scramble(seed, step, row, c)) }
+        c += 1
+    }
+    out
 }
 
 priv fn torn(seed: u64, step: u64) -> Vec<Row> {
@@ -161,7 +161,7 @@ priv fn torn(seed: u64, step: u64) -> Vec<Row> {
 }
 
 /// Moves about one row in `one_in` by one or two cells either way.
-priv fn slip(seed: u64, step: u64, row: u64, one_in: u64) -> i32 {
+pub fn slip(seed: u64, step: u64, row: u64, one_in: u64) -> i32 {
     let h = hash(seed, step, row, 3)
     if h % one_in != 0 { return 0 }
     let by = ((h >> 16) % 2 + 1).to_i32()
@@ -171,6 +171,9 @@ priv fn slip(seed: u64, step: u64, row: u64, one_in: u64) -> i32 {
 priv fn scramble(seed: u64, step: u64, row: u64, col: u64) -> str {
     SCRAMBLE[hash(seed, step, row * LOGO_COLS + col, 4) % SCRAMBLE.len()].clone()
 }
+
+/// A number from 0 to 1 that is the same each time, for others who draw in this style.
+pub fn roll(seed: u64, a: u64, b: u64) -> f32 { chance(hash(seed, a, b, 9)) }
 
 /// Maps a hash to `0..1`.
 priv fn chance(h: u64) -> f32 { (h % 10_000).to_f32() / 10_000.0 }

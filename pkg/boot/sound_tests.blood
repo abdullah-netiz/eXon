@@ -55,3 +55,21 @@ test "a row that slips is heard" {
     assert torn_steps > 0 && calm_steps > 0
     assert torn / torn_steps.to_f32() > calm / calm_steps.to_f32() * 2.0
 }
+
+test "the sounds of notices are short, safe and told apart" (seed: u64) {
+    for which in [Cue.Neutral, Cue.Good, Cue.Bad] {
+        let wav = cue(which, seed, 1.0)
+        let count = (wav.len() - 44) / 2
+        let most = 0.0f32
+        for i in 0..count { most = std.f32.max(most, std.f32.abs(sample(wav, i))) }
+        assert count == CUE_MS * SAMPLES_PER_MS && most <= PEAK && most > 0.1
+        assert std.f32.abs(sample(wav, 0)) < 0.01 && std.f32.abs(sample(wav, count - 1)) < 0.01
+    }
+    assert cue(.Good, seed, 1.0) != cue(.Bad, seed, 1.0) && strength(cue(.Good, seed, 0.0), 0, CUE_MS) == 0.0
+}
+
+test "any line can come out of the noise" (seed: u64) {
+    let text = "npm run büild 日本"
+    assert settle(text, seed, 3, 1, 1.0) == text && cols(settle(text, seed, 3, 1, 0.0)) == cols(text)
+    assert settle(text, seed, 3, 1, 0.0) != text && settle("", seed, 3, 1, 0.0) == ""
+}

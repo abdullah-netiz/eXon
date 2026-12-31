@@ -1,0 +1,10 @@
+/// `exon.notices`: what EXON tells a person who is looking elsewhere, and how it glitches in. Pure.
+Package {
+    name: "exon.notices"
+    caps: []
+    deps: [Dep { name: "exon.boot", caps: [] }]
+    batches: [
+        Batch { name: "exon.notices", include: ["pkg/notices/*.blood"], exclude: ["pkg/notices/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/notices/*_tests.blood"] }
+    ]
+}

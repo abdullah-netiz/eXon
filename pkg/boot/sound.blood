@@ -23,13 +23,57 @@ pub fn sound(seed: u64, volume: f32) -> Vec<u8> {
     for i in 0..total {
         let ms = i.to_f32() / SAMPLES_PER_MS.to_f32()
         let x = static(seed, i, ms) + data(seed, i, ms, mut voice) + landing(i, ms, mut drone) + tear(seed, i, ms) + leaving(seed, i, ms)
-        // Bends the peaks over instead of cutting them off.
-        let soft = x / (1.0 + std.f32.abs(x))
-        let ends = std.f32.min(std.f32.min(ms / 3.0, 1.0), (total - i).to_f32() / (40.0 * SAMPLES_PER_MS.to_f32()))
-        let level = (soft * ends * loud * 32_767.0).to_i32()
-        out.push_u16_le((level & 0xFFFF).to_u16())
+        push_sample(mut out, x, i, total, loud)
     }
     out
+}
+
+/// What a notice has to say, as its sound tells it.
+@derive(Copy, Eq, Show)
+pub enum Cue {
+    Neutral
+    Good
+    Bad
+}
+
+priv const CUE_MS: u64 = 300
+
+/// The short sound of a notice, from the same parts as the startup: a torn burst, then a few broken
+/// tones. They climb for good news and fall for bad.
+pub fn cue(which: Cue, seed: u64, volume: f32) -> Vec<u8> {
+    let total = CUE_MS * SAMPLES_PER_MS
+    let out: Vec<u8> = Vec.with_capacity(44 + total * 2)
+    header(mut out, total * 2)
+    let loud = std.f32.clamp(volume, 0.0, 1.0) * PEAK
+    let pitches: [f32; 5] = match which {
+        .Neutral => [880.0, 660.0, 880.0, 660.0, 880.0]
+        .Good => [440.0, 554.4, 659.3, 880.0, 1_108.7]
+        .Bad => [440.0, 349.2, 311.1, 220.0, 155.6]
+    }
+    let voice = 0.0f32
+    for i in 0..total {
+        let step = i / STEP
+        let fade = 1.0 - within(i)
+        let x = 0.0f32
+        if step == 0 { x = rough(seed, i, 14) * fade * 0.8 } else {
+            voice += pitches[step - 1] / SAMPLE_RATE.to_f32()
+            voice -= std.f32.floor(voice)
+            // Cut into slices, like the tones of the startup.
+            let gate = if (i / (6 * SAMPLES_PER_MS)) % 2 == 0 || step == 5 { 1.0 } else { 0.25 }
+            x = (if voice < 0.5 { 0.45 } else { -0.45 }) * fade * gate + rough(seed, i, 9) * fade * 0.12
+        }
+        push_sample(mut out, x, i, total, loud)
+    }
+    out
+}
+
+/// Adds one sample, softly starting and ending with the whole.
+priv fn push_sample(mut out: Vec<u8>, x: f32, i: u64, total: u64, loud: f32) {
+    // Bends the peaks over instead of cutting them off.
+    let soft = x / (1.0 + std.f32.abs(x))
+    let ends = std.f32.min(std.f32.min(i.to_f32() / (3.0 * SAMPLES_PER_MS.to_f32()), 1.0), (total - i).to_f32() / (40.0 * SAMPLES_PER_MS.to_f32()))
+    let level = (soft * std.f32.min(ends, 1.0) * loud * 32_767.0).to_i32()
+    out.push_u16_le((level & 0xFFFF).to_u16())
 }
 
 priv fn header(mut out: Vec<u8>, bytes: u64) {

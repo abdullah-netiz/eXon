@@ -113,3 +113,10 @@ test "the assistant can be another program, or nobody" {
     assert read("[assistant]\nprovider = \"hal\"\n").problems == ["assistant.provider: use claude-code, command or off"]
     assert read(template()).settings.assistant == Settings.usual().assistant
 }
+
+test "notices can be chosen one by one" {
+    let s = read("[notices]\nstyle = \"still\"\nbell = false\ncommands = 0\ndesktop = false\n[effects]\nnotice_sound = 0\n").settings
+    assert s.notices == Notices { style: .Still, bell: false, commands: 0, desktop: false } && s.effects.notice_sound == 0.0
+    let bad = read("[notices]\nstyle = \"loud\"\ncommands = -1\nbell = true\n")
+    assert bad.problems.len() == 2 && bad.settings.notices == Notices {}
+}
