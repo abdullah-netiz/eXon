@@ -49,7 +49,7 @@ missing=""
 case " $ID ${ID_LIKE:-} " in
     *" fedora "*)
         for p in clang lld wayland-devel libxcb-devel libxkbcommon-devel freetype-devel harfbuzz-devel fontconfig-devel \
-                 vulkan-loader mesa-vulkan-drivers git curl unzip tar gzip bind-utils nmap tcpdump whois file; do
+                 vulkan-loader mesa-vulkan-drivers git curl unzip tar gzip bind-utils nmap tcpdump whois file libnotify xdg-utils; do
             rpm -q --whatprovides "$p" >/dev/null 2>&1 || missing="$missing $p"
         done
         install="dnf install -y"
@@ -69,7 +69,7 @@ case " $ID ${ID_LIKE:-} " in
         [ -n "$clang" ] || stop "this system offers no Clang 19 or newer. Ubuntu 24.04 is the oldest that does."
         for p in "clang-$clang" "lld-$clang" libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libfreetype-dev \
                  libharfbuzz-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers git curl unzip tar gzip ca-certificates \
-                 bind9-dnsutils nmap tcpdump whois file; do
+                 bind9-dnsutils nmap tcpdump whois file libnotify-bin xdg-utils; do
             dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q "ok installed" || missing="$missing $p"
         done
         install="apt-get install -y --no-install-recommends -o Acquire::Retries=5"
