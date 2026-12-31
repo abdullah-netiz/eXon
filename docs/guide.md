@@ -14,6 +14,7 @@ The [README](../README.md) gets you started. This is the rest.
 - [Research](#research)
 - [Where things are kept](#where-things-are-kept)
 - [Building by hand](#building-by-hand)
+- [Releases](#releases)
 - [The code](#the-code)
 
 ## Windows and panes
@@ -281,6 +282,26 @@ A case folder is complete in itself: copy it, encrypt it or delete it as a whole
 tools/install.sh                 # builds, then installs into ~/.local
 ```
 
+## Releases
+
+GitHub builds and tests every push to `dev` and `main` with `.github/workflows/build.yml`. The download is under "Artifacts" on
+the page of each run. To release a version:
+
+1. On `dev`, raise the version in `apps/cli/main.blood`, `apps/cli/package.blood` and `apps/window/package.blood`, and write what
+   is new in `CHANGELOG.md`.
+2. Merge `dev` into `main`.
+
+When every test has passed, the new version is on the [releases page](https://github.com/abdullah-netiz/eXon/releases). A merge
+without a new version number releases nothing.
+
+The download holds `wgpu-native` and parts of Blood, so their licences go along. When `setup.sh` names a newer `wgpu-native`, run
+`tools/library-licenses.py` again. To try a download in clean systems yourself, with podman or docker:
+
+```sh
+tools/package.sh                             # only works with programs built on Ubuntu 24.04
+tools/try-download.sh fedora:44 ubuntu:24.04
+```
+
 ## The code
 
 | Folder | Holds |
@@ -303,8 +324,8 @@ tools/install.sh                 # builds, then installs into ~/.local
 | `pkg/telemetry` | parsers for `/proc` |
 | `pkg/theme` | palettes and contrast checks |
 | `pkg/boot` | the startup animation |
-| `packaging` | app entry, icon and login service |
-| `tools` | the installer and the live tests |
+| `packaging` | app entry, icon, login service, and the licences of what the download holds |
+| `tools` | the installer, the download and the live tests |
 
 Packages under `pkg/` never open a window or touch the system, so each is tested on its own. The exception is `pkg/reach`, which
 uses the network. A new research module is a function that turns a tool's output into an `Outcome` in `pkg/research`, and a few

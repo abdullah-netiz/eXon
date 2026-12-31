@@ -11,15 +11,16 @@ research tools that stick to what you're allowed to test.
 
 ## Set it up
 
-You need **Fedora** or **Ubuntu 24.04 or newer**, on an Intel or AMD computer from about 2015 or later.
+You need **Ubuntu 24.04**, **Fedora 40**, **Debian 13** or newer, on an Intel or AMD computer from about 2015 or later.
 
 ```sh
-git clone -b dev https://github.com/abdullah-netiz/eXon.git
-cd eXon
-./setup.sh
+curl -fLO https://github.com/abdullah-netiz/eXon/releases/latest/download/exon-linux-x86_64.tar.gz
+tar -xzf exon-linux-x86_64.tar.gz
+exon-linux-x86_64/install.sh
 ```
 
-The script shows what is missing, asks before it uses `sudo`, and takes a few minutes. Then open **EXON** from your apps.
+That puts EXON into your home folder, without `sudo`. If your system lacks something EXON uses, it tells you the command that
+installs it. Then open **EXON** from your apps.
 
 To have it open by itself whenever you log in, type this in EXON:
 
@@ -139,9 +140,11 @@ The **[guide](docs/guide.md)** covers settings, servers, keywords and research i
 
 ## Update, or remove
 
+To update, run the same three lines as in [Set it up](#set-it-up), then close EXON and open it again. What is new is in the
+[changelog](CHANGELOG.md).
+
 ```sh
-git pull && ./setup.sh            # update; close and reopen EXON afterwards
-tools/install.sh --remove         # remove EXON and keep your own files
+exon-linux-x86_64/install.sh --remove         # remove EXON and keep your own files
 ```
 
 ## If something goes wrong
@@ -149,6 +152,7 @@ tools/install.sh --remove         # remove EXON and keep your own files
 | | |
 |---|---|
 | **"could not open a window"** | EXON needs a graphics driver with Vulkan. On Fedora: `sudo dnf install mesa-vulkan-drivers`. On Ubuntu: `sudo apt install mesa-vulkan-drivers`. |
+| **It is slow in a virtual machine** | Without a graphics card, the processor draws everything. Type `exon settings` and set `glow = 0` and `scanlines = 0` under `[effects]`, and `cursor_blink = false` under `[text]`. |
 | **`exon: command not found`** in another terminal | Log out and in once, so that `~/.local/bin` is on your `PATH`. |
 | **A popped-out window won't move** | GNOME draws no title bar on it. Hold the Super key and drag. |
 | **A key does nothing** | Your desktop may use it already. Give the action another key in the palette, with Tab. |
@@ -157,13 +161,21 @@ Anything else: [open an issue](https://github.com/abdullah-netiz/eXon/issues) an
 
 ## Help build it
 
+This builds EXON from its source on Fedora or Ubuntu. It asks before it uses `sudo`, and takes a few minutes:
+
+```sh
+git clone https://github.com/abdullah-netiz/eXon.git
+cd eXon
+./setup.sh
+```
+
 ```sh
 blood check && blood lint && blood test        # after a change
 tools/live/run.sh                              # drives the built program with real keys and clicks
 ```
 
-How the code is laid out is in the [guide](docs/guide.md#the-code). Known gaps: links, the bell and desktop notifications are ignored so far, and typing with an
-input method (for example Chinese or Japanese) and screen readers don't work yet.
+How the code is laid out is in the [guide](docs/guide.md#the-code). GitHub runs all of this on every push, and tries the
+download in clean systems. Known gaps: input methods (for example for Chinese or Japanese) and screen readers don't work yet.
 
 ## License
 
