@@ -57,6 +57,13 @@ your prompt.
 **Give each project its own tabs.** Search "new workspace" in the palette. Switch with **Ctrl+Shift+S** or a click on a name at
 the top; programs in the others go on, and everything is back after a restart.
 
+**Look away while it works.** When a long command ends or a program calls for you in a terminal you aren't looking at, a notice
+glitches in at the top right. Click it to go there. While you're in another program, your desktop tells you.
+
+![Two notices, one of them still breaking out of the noise](docs/images/notices.png)
+
+**Open what you see.** Hold **Ctrl** and click a web address or the name of a file. Files open in your editor, at the right line.
+
 **Ask when something goes wrong.** Press **Ctrl+Shift+E** and the assistant explains the last command. It uses the
 [Claude Code](https://claude.com/claude-code) that is on your computer, or another program that you choose.
 
@@ -76,6 +83,8 @@ exon server add web01 me@10.0.0.5
 | **Ctrl+Shift+H** | Search your command history |
 | **Ctrl+Shift+S** | Switch workspace |
 | **Ctrl+Shift+E** | Explain the last command |
+| **Ctrl+click** | Open a link or a file |
+| Ctrl+Shift+N | Go to where the last notice came from |
 | Ctrl+Shift+A | Ask the assistant anything |
 | Ctrl+Shift+T / W | New tab / close this pane |
 | Ctrl+Shift+R / D | Split right / down |

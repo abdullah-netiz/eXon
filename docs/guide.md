@@ -3,6 +3,8 @@
 The [README](../README.md) gets you started. This is the rest.
 
 - [Windows and panes](#windows-and-panes)
+- [Links](#links)
+- [Notices](#notices)
 - [Workspaces](#workspaces)
 - [Command history](#command-history)
 - [Settings](#settings)
@@ -24,6 +26,57 @@ or log in again. Programs that were running don't come back, and neither does wh
 
 More keys than the README lists: Ctrl+PageUp and Ctrl+PageDown switch tabs, Ctrl+Shift+Up and Ctrl+Shift+Down jump between
 commands, Ctrl+0 brings the normal text size back, and Ctrl+Shift+Q closes EXON.
+
+## Links
+
+Point at a web address, a mail address or a place in a file, such as `src/main.c:12:3`, and it lights up. The bottom bar says
+where it leads, which can differ from its words. **Ctrl+click** opens it. In a program that uses the mouse itself, it is
+Ctrl+Shift+click. While you hold Ctrl, the names of files and folders light up too, for example those that `ls` prints.
+
+| | |
+|---|---|
+| Web and mail addresses | open in your usual program for them |
+| Text files, scripts too | open in your editor (`$VISUAL` or `$EDITOR`), at the line if there is one |
+| Folders | open in a new tab |
+| Pictures, videos, sound, PDFs | open in your usual program for them |
+| Anything else | stays closed, because it could be a program |
+
+Any program can print a link, so a click never runs anything. Files on a server you are connected to can't be opened from here.
+If your browser is open already, GNOME may only say that it is ready instead of bringing it to the front.
+
+## Notices
+
+A notice glitches in at the top right of EXON when, in a terminal you aren't looking at,
+
+- a command ends that took 10 seconds or more, with its result and how long it took,
+- a program rings the bell,
+- a program sends a notification (`OSC 9`, `OSC 777` or kitty's `OSC 99`); these also show for the terminal in front of you,
+- a server's connection or another program ends in trouble.
+
+Click it, or press **Ctrl+Shift+N**, to go there. A small red mark on the tab or the workspace stays until you have looked. A bell
+in the terminal you look at only shakes its border.
+
+While another program has the keyboard, your desktop shows the notice too, in its own style: GNOME doesn't let programs draw
+theirs. A click there brings EXON forward, where the notice glitches in again.
+
+**Claude Code** can tell you when it needs you. Type `/config` in it, and set "Local notifications" to Ghostty, whose way EXON
+understands. Then the notice says what it wants, such as "Claude needs your permission: Bash".
+
+**From a script:** `make; exon notify "make is done"`. It works over SSH as well, where the same is
+`printf '\e]777;notify;Title;Text\a'`.
+
+`exon settings` turns each kind on or off:
+
+```toml
+[notices]
+style = "glitch"            # or "still", without movement, or "off"
+bell = true
+commands = 10               # seconds; 0 is never
+desktop = true
+
+[effects]
+notice_sound = 0.3          # 0 is silent
+```
 
 ## Workspaces
 
@@ -71,8 +124,8 @@ noting off.
 `exon settings` opens `~/.config/exon/settings.toml` in your editor, and so does "Edit the settings file" in the palette. The
 file explains each setting. Changes apply as soon as you save. The palette writes to the same file and keeps your comments.
 
-You can choose the theme, your own accent and background, scanlines and glow, the text size, the startup animation and its sound, which
-panels sit on which side, and every key. A mistake shows in EXON's bottom bar while the rest of the file still applies;
+You can choose the theme, your own accent and background, scanlines and glow, the text size, the startup animation and its sound, notices,
+which panels sit on which side, and every key. A mistake shows in EXON's bottom bar while the rest of the file still applies;
 `exon settings check` lists all of them.
 
 ## Keywords
@@ -237,6 +290,8 @@ tools/install.sh                 # builds, then installs into ~/.local
 | `pkg/assistant` | what is asked, what is masked, and how an answer is read |
 | `pkg/page` | text and tables for the terminal |
 | `pkg/research` | what a case allows, and how each tool's answer is read |
+| `pkg/notices` | what a notice says, when it leaves, and how it glitches |
+| `pkg/links` | what a click on a link may open |
 | `pkg/history` | the commands that were run, and how one is found again |
 | `pkg/workspaces` | the file of workspaces |
 | `pkg/layout` | how split panes share a tab |
