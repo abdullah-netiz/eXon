@@ -1,0 +1,138 @@
+/// Who talked to whom, from the text that `tcpdump -nn -tt -r` prints for a capture.
+namespace exon.research
+
+/// The capture filter that keeps everything but the target's packets out.
+pub fn packet_filter(nets: Vec<Net>, exclude: Vec<Net>) -> str {
+    let out = "(${std.text.join([filter_word(n) for n in nets], " or ")})"
+    if !exclude.is_empty() { out.push(" and not (${std.text.join([filter_word(n) for n in exclude], " or ")})") }
+    out
+}
+
+priv fn filter_word(n: Net) -> str { if n.is_single() { "host ${n.text()}" } else { "net ${n.text()}" } }
+
+/// A conversation, seen from the side that a port number shows to be the client.
+priv struct Talk {
+    from: str
+    to: str
+    what: str
+    packets: u64
+    bytes: u64
+}
+
+priv const SHOWN_TALKS: u64 = 20
+priv const SHOWN_NAMES: u64 = 30
+
+pub fn packets_outcome(text: str) -> Outcome {
+    let o = Outcome.new()
+    let talks: Vec<Talk> = []
+    let index: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    let packets: u64 = 0
+    let first = 0.0f64
+    let last = 0.0f64
+    let clear: Vec<str> = []
+    for line in text.lines() {
+        let words = [w.clone() for w in line.split(" ") if !w.is_empty()]
+        if words.len() < 3 { continue }
+        let at = std.num.parse_f64(words[0]) ?? 0.0
+        if at == 0.0 { continue }
+        packets += 1
+        if first == 0.0 { first = at }
+        last = at
+        // Captures of every interface name it, and the direction, before the protocol.
+        let p: u64 = 1
+        while p < words.len() && words[p] != "IP" && words[p] != "IP6" { p += 1 }
+        if p + 3 >= words.len() || words[p + 2] != ">" { continue }
+        let target = words[p + 3].clone()
+        if target.ends_with(":") { target = target[0..target.len() - 1].clone() }
+        let rest = std.text.join(words.slice(p + 4, words.len()), " ")
+        let protocol = protocol_of(rest)
+        let (a, from_port) = split_port(words[p + 1], protocol)
+        let (b, to_port) = split_port(target, protocol)
+        // The lower port is the service, whichever way this packet went.
+        let forward = to_port == 0 || from_port == 0 || to_port <= from_port
+        let port = if forward { to_port } else { from_port }
+        let (client, server) = if forward { (a, b) } else { (b, a) }
+        let what = if port == 0 { protocol } else { "$port/$protocol" }
+        let key = "$client $server $what"
+        let i = index.lookup(key) ?? talks.len()
+        if i == talks.len() {
+            index.insert(key, i)
+            talks.push(Talk { from: client, to: server.clone(), what: what.clone(), packets: 0, bytes: 0 })
+            if unprotected(port) is .Some(why) { clear.push("$server on port $port: $why") }
+        }
+        talks[i].packets += 1
+        talks[i].bytes += length_of(rest)
+        if asked_name(rest) is .Some(name) && !names.contains(name) { names.push(name) }
+    }
+    if packets == 0 {
+        o.page.line(.Faint, "  no packets")
+        o.summary = "no packets"
+        return o
+    }
+    talks.sort_by { x, y => y.packets.cmp(x.packets) }
+    let rows: Vec<Vec<Span>> = []
+    for t in talks {
+        if rows.len() == SHOWN_TALKS { break }
+        rows.push([span(.Strong, t.from), span(.Plain, t.to), span(.Good, t.what), span(.Plain, count(t.packets, "packet")), span(.Faint, "${t.bytes} bytes")])
+    }
+    o.page.table(rows)
+    if talks.len() > SHOWN_TALKS { o.page.line(.Faint, "  and ${talks.len() - SHOWN_TALKS} more") }
+    if !names.is_empty() {
+        o.page.gap()
+        o.page.line(.Strong, "  Names looked up")
+        for i in 0..std.num.min(names.len(), SHOWN_NAMES) { o.page.line(.Plain, "  ${names[i]}") }
+        if names.len() > SHOWN_NAMES { o.page.line(.Faint, "  and ${names.len() - SHOWN_NAMES} more") }
+    }
+    for i in 0..std.num.min(clear.len(), 10) { o.note(.Medium, clear[i]) }
+    o.summary = "${count(packets, "packet")} in ${count(talks.len(), "conversation")} over ${(last - first).to_u64()} s"
+    o
+}
+
+priv fn protocol_of(rest: str) -> str {
+    if rest.starts_with("Flags [") { "tcp" } else if rest.starts_with("ICMP") { "icmp" } else if rest.starts_with("igmp") { "igmp" } else { "udp" }
+}
+
+/// `10.0.0.5.443` is an address and a port; for ICMP there is no port to take off.
+priv fn split_port(word: str, protocol: str) -> (str, u64) {
+    if Net.parse(word) is .Some(_) && (protocol == "icmp" || protocol == "igmp") { return (word.clone(), 0) }
+    let at = std.text.rfind(word, ".") ?? 0
+    if at == 0 { return (word.clone(), 0) }
+    let port = std.num.parse_u64(word[at + 1..word.len()]) ?? 0
+    let address = word[0..at].clone()
+    if port > 0 && Net.parse(address) is .Some(_) { (address, port) } else { (word.clone(), 0) }
+}
+
+/// The payload: `length 78`, or the number in brackets at the end of a DNS line.
+priv fn length_of(rest: str) -> u64 {
+    let at = std.text.rfind(rest, "length ") ?? rest.len()
+    if at < rest.len() {
+        let word = rest[at + 7..rest.len()].clone().split(" ")[0].replace(":", "")
+        return std.num.parse_u64(word) ?? 0
+    }
+    let open = std.text.rfind(rest, "(") ?? rest.len()
+    if open < rest.len() && rest.ends_with(")") { std.num.parse_u64(rest[open + 1..rest.len() - 1]) ?? 0 } else { 0 }
+}
+
+/// The name in a DNS question such as `28778+ [1au] A? example.com. (52)`.
+priv fn asked_name(rest: str) -> Option<str> {
+    let words = rest.split(" ")
+    for i in 0..words.len() {
+        if words[i].ends_with("?") && words[i].len() > 1 && i + 1 < words.len() && std.text.is_ascii_upper(words[i].byte(0)) {
+            let name = words[i + 1].clone()
+            if name.ends_with(".") && name.len() > 1 { return .Some(clean(name[0..name.len() - 1])) }
+        }
+    }
+    .None
+}
+
+priv fn unprotected(port: u64) -> Option<str> {
+    match port {
+        21 => .Some("FTP, passwords can be read on the way")
+        23 => .Some("Telnet, everything can be read on the way")
+        80 => .Some("HTTP, pages and forms can be read on the way")
+        110 | 143 => .Some("mail, passwords may be read on the way")
+        389 => .Some("LDAP, passwords may be read on the way")
+        _ => .None
+    }
+}

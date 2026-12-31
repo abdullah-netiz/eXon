@@ -1,0 +1,11 @@
+/// `exon.research`: what may be tested, what tools answered, and what was found. Pure: it reads the
+/// output of tools such as `dig` and `nmap` and decides what a case allows; the command line runs them.
+Package {
+    name: "exon.research"
+    caps: []
+    deps: [Dep { name: "toml", source: .Blood }, Dep { name: "xml", source: .Blood }]
+    batches: [
+        Batch { name: "exon.research", include: ["pkg/research/*.blood"], exclude: ["pkg/research/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/research/*_tests.blood"] }
+    ]
+}

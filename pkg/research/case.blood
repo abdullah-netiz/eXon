@@ -1,0 +1,237 @@
+/// A case: one authorized piece of work. It says what may be tested, until when, and who allowed it.
+///
+/// ```toml
+/// permission = "Statement of work, signed by J. Doe on 12 January 2027"
+/// allow = ["example.com", "*.example.com", "10.0.0.0/24"]
+/// exclude = ["pay.example.com", "10.0.0.1"]
+/// from = "2027-01-15"
+/// until = "2027-02-15"
+/// ```
+///
+/// EXON's own modules refuse everything else. What a person types into a shell is up to them.
+namespace exon.research
+
+@derive(Eq)
+pub enum Rule {
+    /// This name and no other.
+    Name { name: str }
+    /// Every name below this one, written `*.example.com`.
+    Below { domain: str }
+    Net { net: Net }
+}
+
+/// A wider range than this is a mistake, not a piece of work.
+priv const WIDEST_V4: u64 = 16
+priv const WIDEST_V6: u64 = 48
+
+pub fn Rule.parse(text: str) -> Rule fails { Refused } {
+    let word = text.trim()
+    if word.starts_with("*.") {
+        let domain = read_name(word[2..word.len()])?
+        if !domain.contains(".") { fail Refused { message: "`$text` covers far too much. Name one domain, like *.example.com." } }
+        return .Below { domain }
+    }
+    if word.contains("*") { fail Refused { message: "`$text`: a * can only stand at the start, like *.example.com" } }
+    match Target.parse(word)? {
+        .Name(name) => .Name { name }
+        .Net(net) => .Net { net }
+    }
+}
+
+pub fn Rule.text(r: Rule) -> str {
+    match r {
+        .Name(name) => name.clone()
+        .Below(domain) => "*.$domain"
+        .Net(net) => net.text()
+    }
+}
+
+/// Reads a target to allow, which can't be as wide as one to exclude.
+pub fn read_allowed(text: str) -> Rule fails { Refused } {
+    let r = Rule.parse(text)?
+    r.check_width()?
+    r
+}
+
+priv fn Rule.check_width(r: Rule) fails { Refused } {
+    let .Net(net) = r else { return }
+    if net.bits < (if net.is_v6() { WIDEST_V6 } else { WIDEST_V4 }) {
+        fail Refused { message: "${r.text()} is too wide. A case allows at most a /$WIDEST_V4 of IPv4 or a /$WIDEST_V6 of IPv6 at a time." }
+    }
+}
+
+/// Whether the rule covers all of the target, by name or by address.
+priv fn Rule.covers(r: Rule, t: Target) -> bool {
+    match r {
+        .Name(name) => t is .Name(asked) && asked == name
+        .Below(domain) => t is .Name(asked) && asked.ends_with(".$domain")
+        .Net(own) => t is .Net(net) && own.holds(net)
+    }
+}
+
+pub struct Case {
+    pub name: str
+    pub about: str
+    /// Who allowed the work, and how. For the report.
+    pub permission: str
+    pub allow: Vec<Rule>
+    pub exclude: Vec<Rule>
+    pub from: Option<std.time.Date>
+    /// The last day, included.
+    pub until: std.time.Date
+}
+
+pub fn case_name_problem(name: str) -> Option<str> {
+    if name.is_empty() || name.len() > 48 { return .Some("a name needs 1 to 48 characters") }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !std.text.is_ascii_alnum(c) && (i == 0 || !(c == '-' || c == '_')) { return .Some("a name uses letters, digits, - and _, and starts with a letter or digit") }
+    }
+    .None
+}
+
+/// Reads `case.toml`. Unlike EXON's other files, one mistake refuses the whole file: a rule that was
+/// quietly dropped could be the one that keeps a system out.
+pub fn Case.read(name: str, text: str) -> Case fails { Refused } {
+    let doc = try { toml.parse(text)? } catch { toml.Error { line, msg, .. } => fail Refused { message: "line $line: $msg" } }
+    let .Table(fields) = doc else { fail Refused { message: "it is empty" } }
+    let c = Case { name: name.clone(), about: "", permission: "", allow: [], exclude: [], from: .None, until: std.time.civil_from_days(0) }
+    let dated = false
+    for f in fields {
+        match f.key {
+            "about" => c.about = text_field(f)?
+            "permission" => c.permission = text_field(f)?
+            "allow" => c.allow = rules_field(f)?
+            "exclude" => c.exclude = rules_field(f)?
+            "from" => c.from = .Some(date_field(f)?)
+            "until" => {
+                c.until = date_field(f)?
+                dated = true
+            }
+            _ => fail Refused { message: "unknown setting `${f.key}`" }
+        }
+    }
+    if !dated { fail Refused { message: "it needs the last day of the work: until = \"2027-02-15\"" } }
+    c.check()?
+    c
+}
+
+pub fn Case.check(c: Case) fails { Refused } {
+    if case_name_problem(c.name) is .Some(message) { fail Refused { message } }
+    if c.allow.is_empty() { fail Refused { message: "it needs at least one target you may test" } }
+    for r in c.allow { r.check_width()? }
+    if c.from is .Some(first) && first > c.until { fail Refused { message: "it ends on ${c.until}, before it starts on $first" } }
+}
+
+priv fn text_field(f: toml.Entry) -> str fails { Refused } {
+    let .Str(s) = f.value else { fail Refused { message: "`${f.key}` must be text in quotes" } }
+    clean(s)
+}
+
+priv fn rules_field(f: toml.Entry) -> Vec<Rule> fails { Refused } {
+    let .Array(items) = f.value else { fail Refused { message: "`${f.key}` must be a list, like [\"example.com\"]" } }
+    let out: Vec<Rule> = []
+    for item in items {
+        let .Str(s) = item else { fail Refused { message: "every target in `${f.key}` must be text in quotes" } }
+        out.push(Rule.parse(s)?)
+    }
+    out
+}
+
+priv fn date_field(f: toml.Entry) -> std.time.Date fails { Refused } {
+    let written = match f.value {
+        .Str(s) => s.clone()
+        .DateTime { raw, .. } => raw.clone()
+        _ => ""
+    }
+    try { std.time.parse_date(written)? } catch { std.Malformed { .. } => fail Refused { message: "`${f.key}` must be a day, like \"2027-02-15\"" } }
+}
+
+/// A day as people give it: `2027-02-15`, or `30d` and `4w` from today.
+pub fn read_day(text: str, today: std.time.Date) -> std.time.Date fails { Refused } {
+    let word = text.trim()
+    let day: Option<std.time.Date> = try { .Some(std.time.parse_date(word)?) } catch { std.Malformed { .. } => .None }
+    if day is .Some(d) { return d }
+    if word.ends_with("d") || word.ends_with("w") {
+        let n = std.num.parse_u64(word[0..word.len() - 1]) ?? 0
+        let days = if word.ends_with("w") { std.num.min(n, 10_000) * 7 } else { n }
+        if days > 0 && days <= 3_660 { return std.time.add_days(today, days.to_i64()) }
+    }
+    fail Refused { message: "`$text` is not a day. Write 2027-02-15, or 30d for thirty days from now." }
+}
+
+pub fn Case.render(c: Case) -> str {
+    let out = CASE_HEADER.trim()
+    out.push("\n\n")
+    if !c.about.is_empty() { out.push("about = ${toml.format_toml_string(c.about)}\n") }
+    out.push("permission = ${toml.format_toml_string(c.permission)}\n")
+    out.push("allow = ${render_rules(c.allow)}\n")
+    out.push("exclude = ${render_rules(c.exclude)}\n")
+    if c.from is .Some(first) { out.push("from = \"$first\"\n") }
+    out.push("until = \"${c.until}\"\n")
+    out
+}
+
+priv const CASE_HEADER: str = """
+# One authorized piece of work. EXON's research modules refuse every target that is not allowed here.
+#
+# allow       example.com, *.example.com for every name below it, 10.0.0.5, 10.0.0.0/24
+# exclude     the same; it wins over allow
+# from        the first day, if it hasn't started yet
+# until       the last day
+# permission  who allowed the work, and how; it goes into the report
+"""
+
+pub fn render_rules(rules: Vec<Rule>) -> str {
+    let words = [toml.format_toml_string(r.text()) for r in rules]
+    "[${std.text.join(words, ", ")}]"
+}
+
+/// Refuses a target that the case doesn't allow today. `addresses` are what the target's name stands
+/// for right now; for an address or a range they are not used.
+///
+/// A name counts as allowed when a rule names it, or when all its addresses are allowed. Any excluded
+/// address behind a name refuses the name.
+pub fn Case.permit(c: Case, t: Target, addresses: Vec<Net>, today: std.time.Date) fails { Refused } {
+    if c.from is .Some(first) && today < first { fail Refused { message: "case ${c.name} starts on $first" } }
+    if today > c.until { fail Refused { message: "case ${c.name} ended on ${c.until}" } }
+    let asked = t.text()
+    for r in c.exclude {
+        // A range with an excluded part in it is fine: that part is left out of the scan.
+        if r.covers(t) { fail Refused { message: "$asked is excluded from case ${c.name} (${r.text()})" } }
+        if t is .Name(_) && r is .Net(own) {
+            for a in addresses { if own.meets(a) { fail Refused { message: "$asked is at ${a.text()}, which case ${c.name} excludes" } } }
+        }
+    }
+    for r in c.allow { if r.covers(t) { return } }
+    if t is .Name(_) && !addresses.is_empty() {
+        let all = true
+        for a in addresses { if !(c.allow.any({ r => r.covers(.Net { net: a }) })) { all = false } }
+        if all { return }
+    }
+    fail Refused { message: "$asked is not in case ${c.name}, which allows ${std.text.join([r.text() for r in c.allow], ", ")}" }
+}
+
+/// The addresses to leave out of a scan of `n`.
+pub fn Case.excluded_within(c: Case, n: Net) -> Vec<Net> {
+    let out: Vec<Net> = []
+    for r in c.exclude { if r is .Net(own) && n.holds(own) { out.push(own) } }
+    out
+}
+
+/// Names kept out of the case, whose addresses a scan of a range must avoid too.
+pub fn Case.excluded_names(c: Case) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in c.exclude { if r is .Name(name) { out.push(name.clone()) } }
+    out
+}
+
+/// `12 days left`, `last day`, `ended 2027-02-15` or `starts 2027-01-15`.
+pub fn Case.time_left(c: Case, today: std.time.Date) -> str {
+    if c.from is .Some(first) && today < first { return "starts $first" }
+    if today > c.until { return "ended ${c.until}" }
+    let days = (std.time.days_from_civil(c.until) - std.time.days_from_civil(today)).to_u64()
+    if days == 0 { "last day" } else { "${count(days, "day")} left" }
+}
+
+pub fn Case.is_open(c: Case, today: std.time.Date) -> bool { today <= c.until && !(c.from is .Some(first) && today < first) }

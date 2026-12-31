@@ -1,0 +1,165 @@
+/// Findings: the problems worth reporting, in a file that can also be edited by hand.
+///
+/// ```toml
+/// [3]
+/// title = "Redis has no password"
+/// severity = "high"
+/// target = "10.0.0.5:6379"
+/// found = "2027-01-20"
+/// run = 12
+/// details = "Anyone in the office network can read the cache."
+/// fix = "Set requirepass, or bind it to 127.0.0.1."
+/// ```
+namespace exon.research
+
+@derive(Copy, Eq, Show)
+pub enum Status { Open, Fixed, Accepted }
+
+pub fn Status.name(s: Status) -> str {
+    match s {
+        .Open => "open"
+        .Fixed => "fixed"
+        .Accepted => "accepted"
+    }
+}
+
+pub fn Status.parse(text: str) -> Status fails { Refused } {
+    match text {
+        "open" => .Open
+        "fixed" => .Fixed
+        "accepted" => .Accepted
+        _ => fail Refused { message: "`$text` is not a status. Use open, fixed or accepted." }
+    }
+}
+
+@derive(Eq, Show)
+pub struct Finding {
+    /// How a report and the command line refer to it.
+    pub number: u64
+    pub title: str
+    pub severity: Severity
+    pub status: Status
+    pub target: str
+    pub found: str
+    /// The run that shows it, or 0.
+    pub run: u64
+    pub details: str
+    pub fix: str
+    pub references: Vec<str>
+}
+
+pub struct Findings {
+    pub list: Vec<Finding>
+    pub problems: Vec<str>
+}
+
+pub fn read_findings(text: str) -> Findings {
+    let out = Findings { list: [], problems: [] }
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => {
+            out.problems.push("line $line: $msg")
+            return out
+        }
+    }
+    let .Table(entries) = doc else { return out }
+    for e in entries { try { out.list.push(read_finding(e.key, e.value)?) } catch { Refused { message } => out.problems.push("[${e.key}] $message") } }
+    out
+}
+
+priv fn read_finding(key: str, value: toml.Value) -> Finding fails { Refused } {
+    let number = std.num.parse_u64(key) ?? 0
+    let .Table(fields) = value else { fail Refused { message: "a finding is a section with a number, like [3]" } }
+    if number == 0 { fail Refused { message: "a finding is a section with a number, like [3]" } }
+    let f = Finding { number, title: "", severity: .Info, status: .Open, target: "", found: "", run: 0, details: "", fix: "", references: [] }
+    for field in fields {
+        match field.key {
+            "title" => f.title = long_text(field)?
+            "severity" => f.severity = Severity.parse(long_text(field)?)?
+            "status" => f.status = Status.parse(long_text(field)?)?
+            "target" => f.target = long_text(field)?
+            "found" => f.found = long_text(field)?
+            "details" => f.details = long_text(field)?
+            "fix" => f.fix = long_text(field)?
+            "run" => {
+                let .Int(n) = field.value else { fail Refused { message: "`run` must be a number" } }
+                f.run = if n > 0 { n.to_u64() } else { 0 }
+            }
+            "references" => {
+                let .Array(items) = field.value else { fail Refused { message: "`references` must be a list" } }
+                for item in items { if item is .Str(s) { f.references.push(clean(s)) } }
+            }
+            _ => fail Refused { message: "unknown setting `${field.key}`" }
+        }
+    }
+    if f.title.is_empty() { fail Refused { message: "it needs a title" } }
+    f
+}
+
+/// Text that may have several lines, each made safe to print.
+priv fn long_text(f: toml.Entry) -> str fails { Refused } {
+    let .Str(s) = f.value else { fail Refused { message: "`${f.key}` must be text in quotes" } }
+    std.text.join([clean(line) for line in s.lines()], "\n")
+}
+
+pub fn Findings.find(f: Findings, number: u64) -> Option<Finding> {
+    for x in f.list { if x.number == number { return .Some(x.clone()) } }
+    .None
+}
+
+pub fn next_finding(list: Vec<Finding>) -> u64 {
+    let most: u64 = 0
+    for f in list { most = std.num.max(most, f.number) }
+    most + 1
+}
+
+pub fn upsert_finding(text: str, f: Finding) -> str fails { toml.EditError } {
+    let out = remove_finding(text, f.number)?.trim()
+    if out.is_empty() { out = FINDINGS_HEADER.trim() }
+    out.push("\n\n")
+    out.push(f.render())
+    out
+}
+
+pub fn remove_finding(text: str, number: u64) -> str fails { toml.EditError } { toml.delete_path_with(text, "$number", true, toml.Spec.V1_1)? }
+
+priv const FINDINGS_HEADER: str = """
+# What was found. `exon report` turns this into a document.
+#
+# severity   info, low, medium, high or critical
+# status     open, fixed or accepted (known, and left as it is)
+# run        the run that shows it; see `exon case runs`
+"""
+
+priv fn Finding.render(f: Finding) -> str {
+    let out = "[${f.number}]\ntitle = ${toml.format_toml_string(f.title)}\nseverity = \"${f.severity.name()}\"\nstatus = \"${f.status.name()}\"\n"
+    if !f.target.is_empty() { out.push("target = ${toml.format_toml_string(f.target)}\n") }
+    if !f.found.is_empty() { out.push("found = ${toml.format_toml_string(f.found)}\n") }
+    if f.run > 0 { out.push("run = ${f.run}\n") }
+    if !f.details.is_empty() { out.push("details = ${toml.format_toml_string(f.details)}\n") }
+    if !f.fix.is_empty() { out.push("fix = ${toml.format_toml_string(f.fix)}\n") }
+    if !f.references.is_empty() { out.push("references = [${std.text.join([toml.format_toml_string(r) for r in f.references], ", ")}]\n") }
+    out
+}
+
+/// The open ones first, then the most serious, then the oldest.
+pub fn sorted(list: Vec<Finding>) -> Vec<Finding> {
+    let out = list.clone()
+    out.sort_by { a, b =>
+        let open = (a.status is .Open, b.status is .Open)
+        if open.0 != open.1 { return if open.0 { Ordering.Less } else { Ordering.Greater } }
+        if a.severity != b.severity { return b.severity.rank().cmp(a.severity.rank()) }
+        a.number.cmp(b.number)
+    }
+    out
+}
+
+/// `2 high, 1 low` for the open ones.
+pub fn tally(list: Vec<Finding>) -> str {
+    let parts: Vec<str> = []
+    for i in 0..5u64 {
+        let s = severities()[4 - i]
+        let n = [f.clone() for f in list if f.severity == s && f.status is .Open].len()
+        if n > 0 { parts.push("$n ${s.name()}") }
+    }
+    std.text.join(parts, ", ")
+}

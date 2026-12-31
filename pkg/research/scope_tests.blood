@@ -1,0 +1,111 @@
+namespace exon.research
+
+pub fn net(text: str) -> Net { Net.parse(text) ?? Net { ip: .V4(std.sys.Ipv4Addr.UNSPECIFIED), bits: 0 } }
+pub fn day(text: str) -> std.time.Date { std.time.parse_date(text) ?? std.time.civil_from_days(0) }
+priv fn refused(text: str) -> bool { try { let _ = Target.parse(text)?; false } catch { Refused { .. } => true } }
+
+priv fn why(c: Case, target: str, addresses: Vec<str>, today: str) -> str {
+    try {
+        c.permit(Target.parse(target)?, [net(a) for a in addresses], day(today))?
+        ""
+    } catch { Refused { message } => message }
+}
+
+priv const ACME: str = "allow = [\"example.com\", \"*.example.com\", \"10.0.0.0/24\", \"2001:db8::/48\"]\nexclude = [\"pay.example.com\", \"10.0.0.1\", \"10.0.0.128/25\"]\nfrom = \"2027-01-15\"\nuntil = 2027-02-15\npermission = \"signed\"\n"
+
+test "addresses and ranges are read and written" {
+    for text in ["10.0.0.5", "10.0.0.0/24", "2001:db8::1", "2001:db8::/48", "0.0.0.0/0"] { assert net(text).text() == text }
+    assert net("10.0.0.77/24").text() == "10.0.0.0/24"
+    assert net("[2001:db8::1]").text() == "2001:db8::1"
+    assert net("::ffff:10.0.0.5").text() == "10.0.0.5"
+    for bad in ["10.0.0.5/33", "10.0.0", "10.0.0.5/", "10.0.0.5/+4", "::1/129", "x", "10.0.0.5/8/8"] { assert Net.parse(bad) is .None }
+}
+
+test "a range holds what lies inside it" {
+    assert net("10.0.0.0/24").holds(net("10.0.0.255")) && !net("10.0.0.0/24").holds(net("10.0.1.0"))
+    assert net("10.0.0.0/24").holds(net("10.0.0.128/25")) && !net("10.0.0.128/25").holds(net("10.0.0.0/24"))
+    assert net("0.0.0.0/0").holds(net("8.8.8.8")) && !net("0.0.0.0/0").holds(net("::1"))
+    assert net("2001:db8::/48").holds(net("2001:db8:0:ffff::1")) && !net("2001:db8::/48").holds(net("2001:db8:1::"))
+    assert net("2001:db8::/80").holds(net("2001:db8::1:2:3")) && !net("2001:db8::/80").holds(net("2001:db8:0:0:1::"))
+    assert net("10.0.0.128/25").meets(net("10.0.0.0/24")) && !net("10.0.0.0/25").meets(net("10.0.0.128/25"))
+    assert net("127.8.0.1").is_loopback() && net("::1").is_loopback() && !net("126.0.0.1").is_loopback() && !net("0.0.0.0/0").is_loopback()
+    assert net("192.168.1.0/24").is_private() && !net("192.169.0.1").is_private() && net("fe80::1").is_private()
+}
+
+test "targets are read as people write them" {
+    assert Target.parse("WWW.Example.com.")?.text() == "www.example.com"
+    assert Target.parse("https://shop.example.com:8443/cart?id=1#top")?.text() == "shop.example.com"
+    assert Target.parse("http://[2001:db8::1]:80/")?.text() == "2001:db8::1"
+    assert Target.parse("_dmarc.example.com")?.text() == "_dmarc.example.com"
+}
+
+test "nothing that a tool could read differently gets through" {
+    for bad in ["", "-oN/etc/passwd", "a.-b.com", "a b", "a;id", "$(id)", "a`id`", "a\nb", "2130706433", "0x7f000001", "10.1", "127.0.0.0x1", "1.2.3.4.5", "example..com", ".com", "10.0.0.0/33", "a/b", "münchen.de", "ftp://example.com/", "http://me:pw@example.com/"] {
+        assert refused(bad)
+    }
+}
+
+test "web addresses keep their parts" {
+    assert Url.parse("example.com")? == Url { scheme: "http", host: "example.com", port: 80, path: "/" }
+    assert Url.parse("https://Example.com:8443/a?b=c#d")? == Url { scheme: "https", host: "example.com", port: 8443, path: "/a?b=c" }
+    assert Url.parse("https://[::1]:8443?x")?.text() == "https://[::1]:8443/?x"
+    assert Url.parse("example.com?x=http://y")?.path == "/?x=http://y"
+    let u = Url.parse("https://example.com/a/b?c")?
+    assert u.follow("/x")?.text() == "https://example.com/x"
+    assert u.follow("x?y")?.text() == "https://example.com/a/x?y"
+    assert u.follow("?z")?.text() == "https://example.com/a/b?z"
+    assert u.follow("//other.example/")?.text() == "https://other.example/"
+    assert u.follow("HTTP://other.example")?.text() == "http://other.example/"
+    assert Url.parse("example.com#a://b")?.host == "example.com"
+    for bad in ["javascript:alert(1)", "file:///etc/passwd"] {
+        let to = try { u.follow(bad)?.host } catch { Refused { .. } => "refused" }
+        assert to == "refused" || to == "example.com"
+    }
+}
+
+test "a case allows what it says and nothing else" {
+    let c = Case.read("acme", ACME)?
+    for ok in ["example.com", "www.example.com", "a.b.example.com", "10.0.0.5", "10.0.0.0/25", "10.0.0.0/24", "2001:db8::5"] { assert why(c, ok, [], "2027-01-20") == "" }
+    for no in ["example.org", "badexample.com", "example.com.evil.net", "10.0.1.5", "10.0.0.0/23", "::ffff:10.0.1.5", "pay.example.com", "10.0.0.1", "10.0.0.200", "10.0.0.128/26"] { assert why(c, no, [], "2027-01-20") != "" }
+    assert why(c, "10.0.0.1", [], "2027-01-20") == "10.0.0.1 is excluded from case acme (10.0.0.1)"
+}
+
+test "a name is held to its addresses" {
+    let c = Case.read("acme", ACME)?
+    assert why(c, "db.internal", ["10.0.0.9"], "2027-01-20") == ""
+    assert why(c, "db.internal", ["10.0.0.9", "203.0.113.7"], "2027-01-20").contains("not in case")
+    assert why(c, "db.internal", [], "2027-01-20").contains("not in case")
+    assert why(c, "www.example.com", ["10.0.0.1"], "2027-01-20") == "www.example.com is at 10.0.0.1, which case acme excludes"
+}
+
+test "a case has a first and a last day" {
+    let c = Case.read("acme", ACME)?
+    assert why(c, "example.com", [], "2027-01-14") == "case acme starts on 2027-01-15"
+    assert why(c, "example.com", [], "2027-01-15") == "" && why(c, "example.com", [], "2027-02-15") == ""
+    assert why(c, "example.com", [], "2027-02-16") == "case acme ended on 2027-02-15"
+    assert c.time_left(day("2027-02-13")) == "2 days left" && c.time_left(day("2027-02-15")) == "last day"
+    assert c.time_left(day("2027-02-16")) == "ended 2027-02-15" && c.time_left(day("2027-01-01")) == "starts 2027-01-15"
+    assert read_day("30d", day("2027-01-15"))? == day("2027-02-14") && read_day("2w", day("2027-01-15"))? == day("2027-01-29")
+}
+
+test "one mistake refuses the whole case" {
+    for bad in ["", "allow = []\nuntil = \"2027-01-01\"", "allow = [\"example.com\"]", "allow = [\"0.0.0.0/0\"]\nuntil = \"2027-01-01\"", "allow = [\"*.com\"]\nuntil = \"2027-01-01\"", "allow = [\"a.*.com\"]\nuntil = \"2027-01-01\"", "allow = [\"example.com\"]\nexclud = [\"x.example.com\"]\nuntil = \"2027-01-01\"", "allow = [\"example.com\"]\nuntil = \"soon\"", "allow = [\"example.com\"]\nfrom = \"2027-02-01\"\nuntil = \"2027-01-01\"", "allow = \"example.com\"\nuntil = \"2027-01-01\""] {
+        let ok = try { let _ = Case.read("x", bad)?; true } catch { Refused { .. } => false }
+        assert !ok
+    }
+    let c = Case.read("acme", ACME)?
+    let again = Case.read("acme", c.render())?
+    assert again.render() == c.render() && again.permission == "signed" && again.exclude.len() == 3
+}
+
+test "a scan of a range leaves out what is excluded" {
+    let c = Case.read("acme", ACME)?
+    assert [n.text() for n in c.excluded_within(net("10.0.0.0/24"))] == ["10.0.0.1", "10.0.0.128/25"]
+    assert c.excluded_names() == ["pay.example.com"]
+}
+
+test "text from outside can't take over the terminal" {
+    assert clean("a\x1b[31mb\x07\r\nc\td") == "a[31mbc d"
+    assert clean("x\u{202E}gnp.exe") == "xgnp.exe"
+    assert short("abcdefgh", 6) == "abc..." && short("abc", 6) == "abc"
+}

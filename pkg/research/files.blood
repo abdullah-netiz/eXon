@@ -1,0 +1,161 @@
+/// Fingerprints of files, from `sha256sum -z` and `file`, and what they say.
+namespace exon.research
+
+@derive(Eq, Show)
+pub struct Fingerprint {
+    pub path: str
+    /// In lower case.
+    pub digest: str
+}
+
+/// Reads `sha256sum -z`, which ends each entry with a zero byte so that any file name is safe.
+pub fn read_sums(text: str) -> Vec<Fingerprint> {
+    let out: Vec<Fingerprint> = []
+    for entry in text.split("\0") {
+        let at = entry.find(" ") ?? 0
+        if at == 0 || at + 2 >= entry.len() { continue }
+        out.push(Fingerprint { digest: std.text.ascii_lower_str(entry[0..at].clone()), path: entry[at + 2..entry.len()].clone() })
+    }
+    out
+}
+
+/// Reads a saved list, one `digest  name` to a line, as `sha256sum` writes and checks.
+pub fn read_list(text: str) -> Vec<Fingerprint> fails { Refused } {
+    let out: Vec<Fingerprint> = []
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        if line.trim().is_empty() || line.starts_with("#") { continue }
+        let at = line.find(" ") ?? 0
+        if at == 0 || digest_kind(line[0..at].clone()) is .None || at + 2 >= line.len() { fail Refused { message: "line $n is not a fingerprint followed by a file name" } }
+        out.push(Fingerprint { digest: std.text.ascii_lower_str(line[0..at].clone()), path: line[at + 2..line.len()].clone() })
+    }
+    out
+}
+
+pub fn render_list(prints: Vec<Fingerprint>) -> str fails { Refused } {
+    let out = ""
+    for p in prints {
+        if p.path.contains("\n") || p.path.contains("\\") { fail Refused { message: "`${clean(p.path)}` has a name that a list can't hold" } }
+        out.push("${p.digest}  ${p.path}\n")
+    }
+    out
+}
+
+/// The program that makes a digest of this length, if it is one.
+pub fn digest_kind(text: str) -> Option<str> {
+    for i in 0..text.len() { if !std.text.is_ascii_hexdigit(text.byte(i)) { return .None } }
+    match text.len() {
+        32 => .Some("md5sum")
+        40 => .Some("sha1sum")
+        56 => .Some("sha224sum")
+        64 => .Some("sha256sum")
+        96 => .Some("sha384sum")
+        128 => .Some("sha512sum")
+        _ => .None
+    }
+}
+
+/// How evenly the bytes are spread, from 0 to 8 bits a byte. Text is around 4 or 5; compressed or
+/// encrypted data is close to 8.
+pub fn entropy(bytes: [u8]) -> f64 {
+    if bytes.len() == 0 { return 0.0 }
+    let counts = [0u64; 256]
+    for b in bytes { counts[b.to_u64()] += 1 }
+    let total = bytes.len().to_f64()
+    let sum = 0.0f64
+    for n in counts {
+        if n == 0 { continue }
+        let share = n.to_f64() / total
+        sum -= share * std.f64.log2(share)
+    }
+    sum
+}
+
+pub struct Facts {
+    pub path: str
+    pub size: u64
+    /// What `file` says it is.
+    pub kind: str
+    pub sha256: str
+    pub sha1: str
+    pub md5: str
+    pub entropy: f64
+    /// The digest of the same kind as the expected one, or empty.
+    pub compared: str
+}
+
+pub fn Facts.outcome(f: Facts, expected: str) -> Outcome {
+    let o = Outcome.new()
+    let tenths = (f.entropy * 10.0 + 0.5).to_u64()
+    o.page.table([
+        [span(.Faint, "file"), span(.Strong, f.path)], [span(.Faint, "is"), span(.Plain, f.kind)], [span(.Faint, "size"), span(.Plain, "${f.size} bytes")]
+        [span(.Faint, "sha256"), span(.Good, f.sha256)], [span(.Faint, "sha1"), span(.Plain, f.sha1)], [span(.Faint, "md5"), span(.Plain, f.md5)]
+        [span(.Faint, "entropy"), span(.Plain, "${tenths / 10}.${tenths % 10} of 8")]
+    ])
+    o.summary = "sha256 ${f.sha256}"
+    if !expected.is_empty() {
+        let want = std.text.ascii_lower_str(expected)
+        o.page.gap()
+        if want == f.compared {
+            o.page.line(.Good, "  It matches the expected fingerprint.")
+            o.summary = "matches the expected fingerprint"
+            if want.len() < 64 { o.note(.Info, "${if want.len() == 32 { "MD5" } else { "SHA-1" }} can be forged: compare a SHA-256 if you can get one") }
+        } else {
+            o.page.line(.Bad, "  It does NOT match the expected fingerprint.")
+            o.summary = "does not match the expected fingerprint"
+            o.note(.High, "${f.path} is not the file that was expected")
+        }
+    }
+    let kind = std.text.ascii_lower_str(f.kind)
+    let name = std.text.ascii_lower_str(f.path)
+    let program = kind.starts_with("elf") || kind.starts_with("pe32") || kind.contains("mach-o") || kind.contains("shell script") || kind.contains("script,")
+    let harmless = [".pdf", ".txt", ".doc", ".docx", ".xls", ".xlsx", ".jpg", ".jpeg", ".png", ".gif", ".mp3", ".mp4", ".csv", ".zip"].any { e => name.ends_with(e) }
+    if program && harmless { o.note(.High, "It is named like a document but it is a program: ${short(f.kind, 60)}") }
+    // Compressed files are expected to look like noise; a plain program or unknown data isn't.
+    if f.size > 4_096 && f.entropy > 7.2 && (kind.starts_with("elf") || kind.starts_with("pe32") || kind == "data") { o.note(.Medium, "Its bytes look random: it is probably packed or encrypted") }
+    o
+}
+
+/// Many files at once, against a saved list if there is one.
+pub fn files_outcome(now: Vec<Fingerprint>, known: Option<Vec<Fingerprint>>) -> Outcome {
+    let o = Outcome.new()
+    let .Some(list) = known else {
+        o.page.table([[span(.Good, p.digest), span(.Plain, p.path)] for p in now])
+        let first: Map<str, str> = Map.new()
+        for p in now { if first.lookup(p.digest) is .Some(other) { o.note(.Info, "${p.path} is the same as $other") } else { first.insert(p.digest.clone(), p.path.clone()) } }
+        o.summary = count(now.len(), "file")
+        return o
+    }
+    let before: Map<str, str> = Map.new()
+    for p in list { before.insert(p.path.clone(), p.digest.clone()) }
+    let seen: Set<str> = Set.new()
+    let rows: Vec<Vec<Span>> = []
+    let same: u64 = 0
+    let changed: u64 = 0
+    let added: u64 = 0
+    for p in now {
+        let _ = seen.insert(p.path.clone())
+        match before.lookup(p.path) {
+            .None => {
+                added += 1
+                rows.push([span(.Warn, "new"), span(.Plain, p.path)])
+            }
+            .Some(digest) => if digest == p.digest { same += 1 } else {
+                changed += 1
+                rows.push([span(.Bad, "changed"), span(.Plain, p.path)])
+                o.note(.Medium, "${p.path} has changed")
+            }
+        }
+    }
+    let missing: u64 = 0
+    for p in list {
+        if seen.contains(p.path) { continue }
+        missing += 1
+        rows.push([span(.Bad, "missing"), span(.Plain, p.path)])
+    }
+    o.page.table(rows)
+    if rows.is_empty() { o.page.line(.Good, "  every file is as it was") }
+    o.summary = "$same unchanged, $changed changed, $added new, $missing missing"
+    o
+}

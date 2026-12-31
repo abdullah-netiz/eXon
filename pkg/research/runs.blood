@@ -1,0 +1,80 @@
+/// The log of runs: every use of a module in a case, with its target, time and result, and every
+/// refusal. Lines are only ever added.
+namespace exon.research
+
+@derive(std.Json)
+pub struct LoggedNote {
+    pub severity: str
+    pub text: str
+}
+
+/// One line of `runs.jsonl`. A run writes one when it starts and one when it ends, so a run that was
+/// cut short still shows.
+@derive(std.Json)
+pub struct Entry {
+    pub run: u64
+    pub at: str
+    /// `start`, `end`, `failed` or `refused`.
+    pub event: str
+    pub module: str
+    pub target: str
+    pub command: str
+    pub result: str
+    pub notes: Vec<LoggedNote>
+}
+
+pub struct Run {
+    pub number: u64
+    pub at: str
+    pub module: str
+    pub target: str
+    pub command: str
+    pub result: str
+    pub ended: bool
+    pub refused: bool
+    /// It ended without an answer.
+    pub failed: bool = false
+    pub notes: Vec<Note>
+}
+
+pub fn Entry.line(e: Entry) -> str { "${std.json.encode(e)}\n" }
+
+pub fn read_runs(text: str) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        // A line that was cut off by a full disk or a power failure says nothing.
+        let read: Option<Entry> = try { .Some(std.json.decode<Entry>(line)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(e) = read else { continue }
+        let notes = [Note { severity: Severity.parse(n.severity) ?? Severity.Info, text: clean(n.text) } for n in e.notes]
+        if e.event == "end" || e.event == "failed" {
+            for i in 0..out.len() {
+                if out[i].number == e.run {
+                    out[i].result = clean(e.result)
+                    out[i].ended = true
+                    out[i].failed = e.event == "failed"
+                    out[i].notes = notes.clone()
+                }
+            }
+            continue
+        }
+        out.push(Run { number: e.run, at: clean(e.at), module: clean(e.module), target: clean(e.target), command: clean(e.command), result: clean(e.result), ended: false, refused: e.event == "refused", notes })
+    }
+    out
+}
+
+pub fn next_run(runs: Vec<Run>) -> u64 {
+    let most: u64 = 0
+    for r in runs { most = std.num.max(most, r.number) }
+    most + 1
+}
+
+/// What to say about how a run went.
+pub fn Run.state(r: Run) -> str { if r.refused { "refused: ${r.result}" } else if r.ended { r.result.clone() } else { "stopped" } }
+
+/// `0012-ports`, the start of the names of a run's files.
+pub fn file_stem(run: u64, module: str) -> str {
+    let digits = "$run"
+    while digits.len() < 4 { digits = "0$digits" }
+    "$digits-$module"
+}
