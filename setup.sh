@@ -45,7 +45,7 @@ fetch() { # fetch URL FILE SHA256
 
 say "1 of 4  Packages from your system"
 . /etc/os-release
-missing=""
+missing="" refresh=""
 case " $ID ${ID_LIKE:-} " in
     *" fedora "*)
         for p in clang lld wayland-devel libxcb-devel libxkbcommon-devel freetype-devel harfbuzz-devel fontconfig-devel \
@@ -72,6 +72,8 @@ case " $ID ${ID_LIKE:-} " in
                  bind9-dnsutils nmap tcpdump whois file libnotify-bin xdg-utils; do
             dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q "ok installed" || missing="$missing $p"
         done
+        # An old list names versions that can't be downloaded any more.
+        refresh="apt-get update -q"
         install="apt-get install -y --no-install-recommends -o Acquire::Retries=5"
         BLOOD_CC=clang-$clang
         export BLOOD_CC
@@ -81,8 +83,8 @@ esac
 if [ -n "$missing" ]; then
     echo "Needed:$missing"
     agree "Install them with sudo?" || stop "nothing was changed."
-    # shellcheck disable=SC2086  # a list of words on purpose
-    as_root $install $missing
+    # shellcheck disable=SC2086  # lists of words on purpose
+    { [ -z "$refresh" ] || as_root $refresh; as_root $install $missing; }
 else
     echo "All there."
 fi

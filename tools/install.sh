@@ -83,8 +83,8 @@ case " $ID $ID_LIKE " in
         want="sudo dnf install bind-utils nmap tcpdump whois file libnotify xdg-utils"
         ;;
     *" ubuntu "*|*" debian "*)
-        need="sudo apt install libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1 mesa-vulkan-drivers"
-        want="sudo apt install bind9-dnsutils nmap tcpdump whois file libnotify-bin xdg-utils"
+        need="sudo apt update && sudo apt install libwayland-client0 libxkbcommon0 libxcb1 libxcb-randr0 libharfbuzz0b libfontconfig1 libfreetype6 libvulkan1 mesa-vulkan-drivers"
+        want="sudo apt update && sudo apt install bind9-dnsutils nmap tcpdump whois file libnotify-bin xdg-utils"
         ;;
     *) need="" want="" ;;
 esac

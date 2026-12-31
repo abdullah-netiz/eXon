@@ -29,7 +29,8 @@ else
     export DEBIAN_FRONTEND=noninteractive
     quietly apt-get update
     quietly apt-get install -y --no-install-recommends sudo procps
-    screen=(apt-get install -y --no-install-recommends xvfb fonts-dejavu-core)
+    rm -r /var/lib/apt/lists # as on a system that was just installed
+    screen=(apt-get install -y --no-install-recommends xvfb fonts-dejavu-core) # after the installer's own update
 fi
 useradd -m -s /bin/bash tester
 echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
@@ -37,7 +38,7 @@ echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
 person 'tar -xzf /download/exon-linux-x86_64.tar.gz && exon-linux-x86_64/install.sh' > /tmp/first 2>&1
 ok $? "it installs without root"
 grep -q "can't open yet" /tmp/first; ok $? "the installer names the libraries this empty system lacks"
-person 'exon-linux-x86_64/install.sh' | sed -n 's/^ *\(sudo [a-z]* install\) /\1 -y /p' > /tmp/commands
+person 'exon-linux-x86_64/install.sh' | sed -n '/^ *sudo /s/ install / install -y /p' > /tmp/commands
 [[ $(wc -l < /tmp/commands) = 2 ]]; ok $? "it says how to install them, and the tools it uses"
 while read -r line; do quietly person "DEBIAN_FRONTEND=noninteractive $line" < /dev/null; done < /tmp/commands
 person 'exon-linux-x86_64/install.sh' > /tmp/second 2>&1
