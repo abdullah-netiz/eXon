@@ -1,0 +1,150 @@
+/// What `exon help` says: every command on one screen, and one page for each group.
+namespace exon.cli
+
+priv const OVERVIEW: str = """
+EXON's command line. `exon help WORD` says more about each.
+
+  Your own commands
+    key         list, add and change your keywords
+    run         run a keyword by name
+
+  Places
+    server      save SSH servers and connect to them
+    settings    edit EXON's settings, check them, or say where they are
+    autostart   open EXON when you log in, or not
+
+  Research, on targets you may test
+    case        say what may be tested and until when; see what was done
+    dns         a domain's DNS records, and what is missing
+    http        how a website answers: headers, cookies, certificate
+    ports       open ports, and the programs behind them
+    discover    the devices in a network
+    packets     who talks to whom
+    hash        fingerprints of files, and whether they changed
+    logs        logins, attacks and errors in a log
+    finding     keep what matters
+    report      turn it into a document
+"""
+
+/// Each page with the words that lead to it.
+priv const PAGES: [(str, str); 6] = [
+    ("key keys run", KEY_HELP), ("server servers", SERVER_HELP), ("settings autostart", SETTINGS_HELP), ("case cases", CASE_HELP)
+    ("dns http ports discover packets hash logs research", RESEARCH_HELP), ("finding findings report", FINDING_HELP)
+]
+
+pub fn help_on(word: str) -> str fails { Refusal } {
+    if word.is_empty() { return OVERVIEW.trim() }
+    for (words, page) in PAGES { if words.split(" ").contains(word) { return page.trim() } }
+    fail Refusal { message: "there is no help on `$word`. Try `exon help`." }
+}
+
+priv const KEY_HELP: str = """
+Keywords: your own words for the commands you run.
+
+  exon key                           list your keywords
+  exon key add NAME [COMMAND...]     add or replace one; asks for the commands if you give none
+      --about TEXT                     what it is for
+      --confirm                        ask before running it
+      --keep-going                     carry on after a step fails
+      --scan VALUE                     VALUE is a target: refuse it unless the open case allows it
+  exon key show NAME                 show what one does
+  exon key remove NAME               delete one
+  exon key edit                      open the file in your editor
+  exon key starter                   add the starter set, keeping your own
+  exon key sync                      rewrite the launchers, after moving EXON
+  exon run [--yes] NAME [WORD...]    run one by name
+
+In a command, {target} is a word you type after the keyword, {lines=50} has a default, and
+{message...} takes the rest of the line:
+
+  exon key add gear5 'ping -c 3 {host}' 'curl -sSI {host}'
+  gear5 example.com
+"""
+
+priv const SERVER_HELP: str = """
+SSH servers, saved once and found by name. The connection is your system's own ssh.
+
+  exon server                        list them
+  exon server add NAME ADDRESS       save one, for example: exon server add web01 me@10.0.0.5:2222
+      --key PATH                       a key file to use
+      --through NAME                   another server to go through
+      --about TEXT                     what it is for
+      --no-check                       don't look whether it is up
+  exon server connect NAME           connect
+  exon server check [NAME...]        say whether they answer
+  exon server remove NAME            forget one
+  exon server edit                   open the file in your editor
+"""
+
+priv const SETTINGS_HELP: str = """
+  exon settings [edit|check|path]    edit EXON's settings, check them, or say where they are
+  exon autostart [on|off]            open EXON when you log in, or say whether it does
+"""
+
+priv const CASE_HELP: str = """
+A case is one piece of work that somebody allowed: what may be tested, and until when. EXON's modules
+refuse every other target, and write down each run. This computer itself is always allowed.
+
+  exon case                          the open case: targets, days left, findings
+  exon case new [NAME]               start one; asks for what you leave out
+      --allow TARGET                   example.com, *.example.com, 10.0.0.5 or 10.0.0.0/24; repeat it for more
+      --exclude TARGET                 leave this alone, even if it is allowed above
+      --until DAY                      the last day: 2027-02-15, or 30d from now
+      --from DAY                       the first day, if it hasn't started yet
+      --permission TEXT                who allowed it, and how; it goes into the report
+      --about TEXT                     what it is
+  exon case list                     all of them
+  exon case use NAME                 open another one
+  exon case close                    work without one
+  exon case allow TARGET...          allow more
+  exon case exclude TARGET...        leave more alone
+  exon case check TARGET...          say whether a target is allowed, without touching it
+  exon case runs                     everything that was run or refused
+  exon case show RUN                 what a run showed
+  exon case search TEXT              find text in all results
+  exon case edit | path              edit the case file, or say where the case is kept
+
+Commands you type yourself, such as nmap, are not checked.
+"""
+
+priv const RESEARCH_HELP: str = """
+Modules. Each runs a well-known tool, explains its answer and keeps it in the open case. Those marked
+with a * reach the target, so they only work on what the case allows.
+
+  exon dns NAME|ADDRESS              records, and missing protection against forged mail
+* exon http ADDRESS                  headers, cookies, certificate; follows redirects inside the case
+* exon ports TARGET                  the 1000 usual ports and the programs behind them, with nmap
+      --ports 22,80,8000-8100          these ports instead
+      --fast                           don't ask which programs they are
+* exon discover 192.168.1.0/24       the devices in a network
+* exon packets TARGET                packets to and from the target; may ask for your password
+      --seconds 30                     how long
+      --interface NAME                 only this network interface
+  exon packets --read FILE           explain a capture you already have
+  exon hash FILE|FOLDER...           fingerprints
+      --is HASH                        compare one file with the fingerprint you were given
+      --save LIST                      remember a folder as it is now
+      --known LIST                     say what changed since
+  exon logs [FILE...]                a log file, or the system journal
+      --find TEXT                      the lines with this text
+      --since TIME                     journal only, for example '2 hours ago'
+"""
+
+priv const FINDING_HELP: str = """
+Findings of the open case, and its report.
+
+  exon finding                       list them, the worst first
+  exon finding add --from 12.1       keep remark 1 of run 12
+  exon finding add TITLE             or write your own
+      --severity LEVEL                 info, low, medium, high or critical
+      --target TARGET
+      --details TEXT                   what it means
+      --fix TEXT                       what to do about it
+      --see TEXT                       a CVE or a link; repeat it for more
+      --run RUN                        the run that shows it
+  exon finding show N                read one
+  exon finding fixed|accepted|open N
+  exon finding remove N
+  exon finding edit                  open the file in your editor
+  exon report [--out FILE]           write the report, as Markdown
+"""

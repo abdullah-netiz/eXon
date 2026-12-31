@@ -4,8 +4,15 @@ Package {
     name: "exon.cli"
     version: "0.1.0"
     entry: "exon.cli.main"
-    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
-    deps: [Dep { name: "exon.keywords", caps: [] }, Dep { name: "exon.reach", caps: [.Clock, .Net, .Process] }, Dep { name: "exon.servers", caps: [] }, Dep { name: "exon.settings", caps: [] }]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio, .Tty]
+    deps: [
+        Dep { name: "exon.keywords", caps: [] }
+        Dep { name: "exon.reach", caps: [.Clock, .Net, .Process] }
+        Dep { name: "exon.research", caps: [] }
+        Dep { name: "exon.servers", caps: [] }
+        Dep { name: "exon.settings", caps: [] }
+        Dep { name: "toml", source: .Blood }
+    ]
     test_caps: [.Env, .Fs, .Process, .Stdio]
     batches: [
         Batch { name: "exon.cli", include: ["apps/cli/*.blood"], exclude: ["apps/cli/*_tests.blood"] }

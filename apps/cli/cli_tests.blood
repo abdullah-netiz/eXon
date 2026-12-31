@@ -1,6 +1,6 @@
 namespace exon.cli
 
-priv const PATHS: Paths = Paths { file: "/c/exon/keywords.toml", settings: "/c/exon/settings.toml", servers: "/c/exon/servers.toml", ssh_config: "/h/.ssh/config", bin: "/d/exon/bin" }
+priv const PATHS: Paths = Paths { file: "/c/exon/keywords.toml", settings: "/c/exon/settings.toml", servers: "/c/exon/servers.toml", ssh_config: "/h/.ssh/config", bin: "/d/exon/bin", cases: "/d/exon/cases", current_case: "/s/exon/case" }
 
 test "launchers follow the keyword list and leave other files alone" {
     provide { std.sys.MemFs } {

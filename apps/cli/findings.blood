@@ -1,0 +1,167 @@
+/// Findings and the report of the open case.
+namespace exon.cli
+
+pub fn finding(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let verb = if args.len() > 0 { args[0].clone() } else { "list" }
+    let rest = if args.len() > 0 { args[1..args.len()] } else { args }
+    let folder = must_have_case(locate()?)?.folder
+    match verb {
+        "list" => list_findings(folder)?
+        "add" => add_finding(folder, rest)?
+        "show" => show_finding(find_finding(folder, rest, verb)?)?
+        "open" | "fixed" | "accepted" => {
+            let f = find_finding(folder, rest, verb)?
+            f.status = try { exon.research.Status.parse(verb)? } catch { exon.research.Refused { message } => fail Refusal { message } }
+            write_finding(folder, .Save { finding: f.clone() })?
+            say("Finding ${f.number} is $verb.")?
+        }
+        "remove" => {
+            let f = find_finding(folder, rest, verb)?
+            write_finding(folder, .Remove { number: f.number })?
+            say("Removed finding ${f.number}, ${f.title}.")?
+        }
+        "edit" => {
+            write_finding(folder, .Touch)?
+            open_editor(folder.findings_file())?
+            let problems = exon.research.read_findings(read_text_file(folder.findings_file())?).problems
+            for p in problems { std.sys.Stdio.eprintln("exon: ${folder.findings_file()}: $p") }
+            return if problems.is_empty() { 0 } else { 1 }
+        }
+        _ => fail Refusal { message: "unknown command `finding $verb`. Try `exon help finding`." }
+    }
+    0
+}
+
+/// The findings, which must all be readable: a report that quietly left one out would be wrong.
+priv fn all_findings(folder: exon.research.Folder) -> Vec<exon.research.Finding> needs { std.sys.Fs } fails { Refusal } {
+    let read = exon.research.read_findings(read_text_file(folder.findings_file())?)
+    if !read.problems.is_empty() { fail Refusal { message: "${folder.findings_file()}: ${read.problems[0]}. Fix it with: exon finding edit" } }
+    read.list.clone()
+}
+
+priv fn find_finding(folder: exon.research.Folder, args: [str], verb: str) -> exon.research.Finding needs { std.sys.Fs } fails { Refusal } {
+    let number = if args.len() == 1 { std.num.parse_u64(args[0]) ?? 0 } else { 0 }
+    if number == 0 { fail Refusal { message: "`finding $verb` needs the number of a finding" } }
+    for f in all_findings(folder)? { if f.number == number { return f.clone() } }
+    fail Refusal { message: "there is no finding $number. Try `exon finding`." }
+}
+
+priv fn ink_of(s: exon.research.Severity) -> exon.research.Ink {
+    match s {
+        .Info => .Faint
+        .Low => .Plain
+        .Medium => .Warn
+        .High | .Critical => .Bad
+    }
+}
+
+priv fn list_findings(folder: exon.research.Folder) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
+    let list = exon.research.sorted(all_findings(folder)?)
+    if list.is_empty() {
+        say("No findings yet. Add one with: exon finding add 'Redis has no password' --severity high --target 10.0.0.5")?
+        return
+    }
+    let page = exon.research.Page.new()
+    page.table([[
+        exon.research.span(.Strong, "${f.number}"), exon.research.span(if f.status is .Open { ink_of(f.severity) } else { .Faint }, f.severity.name())
+        exon.research.span(.Faint, if f.status is .Open { "" } else { f.status.name() }), exon.research.span(.Faint, f.target), exon.research.span(.Plain, f.title)
+    ] for f in list])
+    show_page(page)?
+}
+
+priv fn show_finding(f: exon.research.Finding) needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Tty } fails { std.sys.IoError } {
+    let page = exon.research.Page.new()
+    page.line(.Strong, "${f.number}. ${f.title}")
+    let rows: Vec<Vec<exon.research.Span>> = [[exon.research.span(.Faint, "severity"), exon.research.span(ink_of(f.severity), f.severity.name())], [exon.research.span(.Faint, "status"), exon.research.span(.Plain, f.status.name())]]
+    if !f.target.is_empty() { rows.push([exon.research.span(.Faint, "target"), exon.research.span(.Plain, f.target)]) }
+    if !f.found.is_empty() { rows.push([exon.research.span(.Faint, "found"), exon.research.span(.Plain, f.found)]) }
+    if f.run > 0 { rows.push([exon.research.span(.Faint, "run"), exon.research.span(.Plain, "${f.run}  (exon case show ${f.run})")]) }
+    if !f.references.is_empty() { rows.push([exon.research.span(.Faint, "see"), exon.research.span(.Plain, std.text.join(f.references, ", "))]) }
+    page.table(rows)
+    for part in [f.details.clone(), if f.fix.is_empty() { "" } else { "What to do: ${f.fix}" }] {
+        if part.is_empty() { continue }
+        page.gap()
+        for line in part.lines() { page.line(.Plain, "  $line") }
+    }
+    show_page(page)?
+}
+
+priv fn add_finding(folder: exon.research.Folder, args: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let a = Args.read(args, [], ["--from", "--severity", "--target", "--details", "--fix", "--see", "--run"])?
+    let f = exon.research.Finding {
+        number: 0, title: exon.research.clean(std.text.join(a.words, " ")), severity: .Medium, status: .Open, target: exon.research.clean(a.value("--target")), found: "${today()}"
+        run: if a.value("--run").is_empty() { 0 } else { std.num.parse_u64(a.value("--run")) ?? 0 }, details: a.value("--details"), fix: a.value("--fix"), references: a.all("--see")
+    }
+    if !a.value("--from").is_empty() {
+        let (r, n) = remark(folder, a.value("--from"))?
+        f.run = r.number
+        f.severity = n.severity
+        if f.title.is_empty() { f.title = n.text }
+        if f.target.is_empty() { f.target = r.target }
+    }
+    if f.title.is_empty() { fail Refusal { message: "it needs a title, for example: exon finding add 'Redis has no password' --severity high" } }
+    if !a.value("--severity").is_empty() { f.severity = try { exon.research.Severity.parse(a.value("--severity"))? } catch { exon.research.Refused { message } => fail Refusal { message } } }
+    let number = write_finding(folder, .Add { finding: f.clone() })?
+    say("Saved as finding $number: ${f.severity.name()}, ${f.title}")?
+}
+
+/// The remark that a run's result calls `12.3`.
+priv fn remark(folder: exon.research.Folder, text: str) -> (exon.research.Run, exon.research.Note) needs { std.sys.Fs } fails { Refusal } {
+    let parts = text.split(".")
+    let run = std.num.parse_u64(parts[0]) ?? 0
+    let which = if parts.len() == 2 { std.num.parse_u64(parts[1]) ?? 0 } else { 0 }
+    for r in exon.research.read_runs(read_text_file(folder.runs_file())?) {
+        if r.number == run && which > 0 && which <= r.notes.len() { return (r.clone(), r.notes[which - 1].clone()) }
+    }
+    fail Refusal { message: "`$text` is not a remark. Results number them, like 12.1." }
+}
+
+priv enum FindingChange {
+    /// Gets the next free number.
+    Add { finding: exon.research.Finding }
+    Save { finding: exon.research.Finding }
+    Remove { number: u64 }
+    Touch
+}
+
+/// Changes the findings file and gives the number that a new finding got.
+priv fn write_finding(folder: exon.research.Folder, change: FindingChange) -> u64 needs { std.sys.Fs } fails { Refusal } {
+    let file = folder.findings_file()
+    try {
+        std.sys.Fs.with_lock("$file.lock", .Exclusive) { () -> u64 =>
+            let text = read_text_file(file)?
+            let number: u64 = 0
+            let next = match change {
+                .Add(f) => {
+                    number = exon.research.next_finding(all_findings(folder)?)
+                    exon.research.upsert_finding(text, exon.research.Finding { number, ..f.clone() })?
+                }
+                .Save(f) => exon.research.upsert_finding(text, f)?
+                .Remove(n) => exon.research.remove_finding(text, n)?
+                .Touch => text
+            }
+            std.sys.Fs.write_atomic(file, std.bytes.of_str(next).view_of())?
+            number
+        }?
+    } catch {
+        std.sys.IoError { kind, path } => fail Refusal { message: "can't write $path: ${describe(kind)}" }
+        toml.EditError.Parse { error } => fail Refusal { message: "$file line ${error.line}: ${error.msg}" }
+        toml.EditError.NotFound { .. } | toml.EditError.Conflict { .. } => fail Refusal { message: "can't change $file. Edit it with: exon finding edit" }
+        Refusal { message } => fail Refusal { message }
+    }
+}
+
+pub fn write_report(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let a = Args.read(args, [], ["--out"])?
+    if !a.words.is_empty() { fail Refusal { message: "`report` takes no words; choose another file with --out FILE" } }
+    let open = must_have_case(locate()?)?
+    let findings = all_findings(open.folder)?
+    let runs = exon.research.read_runs(read_text_file(open.folder.runs_file())?)
+    let file = if a.value("--out").is_empty() { open.folder.report_file() } else { a.value("--out") }
+    std.sys.Fs.write_atomic(file, std.bytes.of_str(exon.research.report(open.case, findings, runs, today())).view_of())?
+    say("Wrote $file: ${exon.research.count(findings.len(), "finding")}, ${exon.research.count(runs.len(), "run")}.")?
+    if open.case.permission.is_empty() { say("It says that no permission was recorded. Add it with: exon case edit")? }
+    0
+}
