@@ -15,6 +15,16 @@ EXON: your own words for the commands you run.
   exon key starter                   add the starter set, keeping your own
   exon key sync                      rewrite the launchers, after moving EXON
   exon run [--yes] NAME [WORD...]    run one by name
+  exon server                        list your SSH servers
+  exon server add NAME ADDRESS       save one, for example: exon server add web01 me@10.0.0.5:2222
+      --key PATH                       a key file to use
+      --through NAME                   another server to go through
+      --about TEXT                     what it is for
+      --no-check                       don't look whether it is up
+  exon server connect NAME           connect, with your system's ssh
+  exon server check [NAME...]        say whether they answer
+  exon server remove NAME            forget one
+  exon server edit                   open the file in your editor
   exon settings [edit|check|path]    edit EXON's settings, check them, or say where they are
   exon autostart [on|off]            open EXON when you log in, or say whether it does
 
@@ -42,7 +52,7 @@ pub fn main() -> u8 {
 }
 
 pub fn dispatch(args: [str]) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Clock } fails { Refusal, std.sys.IoError }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Clock } fails { Refusal, std.sys.IoError }
 {
     let verb = if args.len() > 0 { args[0].clone() } else { "help" }
     match verb {
@@ -50,6 +60,7 @@ pub fn dispatch(args: [str]) -> u8
         "-V" | "--version" => say(VERSION)?
         "run" => return run(args[1..args.len()])?
         "key" | "keys" => return key(args[1..args.len()])?
+        "server" | "servers" => return server(args[1..args.len()])?
         "settings" => return settings(args[1..args.len()])?
         "autostart" => return autostart(args[1..args.len()])?
         _ => fail Refusal { message: "unknown command `$verb`. Try `exon help`." }

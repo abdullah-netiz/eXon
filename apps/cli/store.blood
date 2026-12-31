@@ -13,6 +13,9 @@ pub struct Paths {
     /// The keywords file.
     pub file: str
     pub settings: str
+    pub servers: str
+    /// Only read, never written.
+    pub ssh_config: str
     pub bin: str
 }
 
@@ -23,7 +26,8 @@ priv const EXECUTABLE: u32 = 493 // 0755
 pub fn locate() -> Paths needs { std.sys.Env } fails { Refusal } {
     let config = base_dir("XDG_CONFIG_HOME", ".config")?
     let data = base_dir("XDG_DATA_HOME", ".local/share")?
-    Paths { file: std.path.join(config, "exon/keywords.toml"), settings: std.path.join(config, "exon/settings.toml"), bin: std.path.join(data, "exon/bin") }
+    Paths { file: std.path.join(config, "exon/keywords.toml"), settings: std.path.join(config, "exon/settings.toml")
+        servers: std.path.join(config, "exon/servers.toml"), ssh_config: std.path.join(std.sys.Env.var_non_empty("HOME") ?? "/", ".ssh/config"), bin: std.path.join(data, "exon/bin") }
 }
 
 /// The XDG rules ignore a relative value, so `HOME` is used instead.
@@ -36,10 +40,13 @@ priv fn base_dir(variable: str, under_home: str) -> str needs { std.sys.Env } fa
 }
 
 /// The file's text, empty when there is none yet.
-pub fn read_file(paths: Paths) -> str needs { std.sys.Fs } fails { Refusal } {
-    try { std.sys.Fs.read_text(paths.file)? } catch {
-        std.sys.IoError { kind, .. } => if kind is .NotFound { "" } else { fail Refusal { message: "can't read ${paths.file}: ${describe(kind)}" } }
-        std.Malformed { .. } => fail Refusal { message: "${paths.file} is not UTF-8 text" }
+pub fn read_file(paths: Paths) -> str needs { std.sys.Fs } fails { Refusal } { read_text_file(paths.file)? }
+
+/// A file's text, empty when it doesn't exist.
+pub fn read_text_file(path: str) -> str needs { std.sys.Fs } fails { Refusal } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { "" } else { fail Refusal { message: "can't read $path: ${describe(kind)}" } }
+        std.Malformed { .. } => fail Refusal { message: "$path is not UTF-8 text" }
     }
 }
 

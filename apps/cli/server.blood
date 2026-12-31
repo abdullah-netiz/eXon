@@ -1,0 +1,193 @@
+/// Saved SSH servers from the command line. The connection itself is always the system's `ssh`.
+namespace exon.cli
+
+pub fn server(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refusal, std.sys.IoError }
+{
+    let verb = if args.len() > 0 { args[0].clone() } else { "list" }
+    let rest = if args.len() > 0 { args[1..args.len()] } else { args }
+    let paths = locate()?
+    match verb {
+        "list" => list_servers(paths)?
+        "add" => add_server(paths, rest)?
+        "remove" => {
+            let name = only_server(rest, "remove")?
+            let s = find_server(paths, name)?
+            if s.from_ssh_config { fail Refusal { message: "`$name` is in ~/.ssh/config, which EXON only reads" } }
+            write_servers(paths, .Remove { name: name.clone() })?
+            say("Removed $name.")?
+        }
+        "check" => return check_servers(paths, rest)?
+        "connect" => return connect(paths, only_server(rest, "connect")?)?
+        "edit" => return edit_servers(paths)?
+        _ => fail Refusal { message: "unknown command `server $verb`. Try `exon help`." }
+    }
+    0
+}
+
+/// Saved servers first, then those in `~/.ssh/config`.
+priv fn all_servers(paths: Paths) -> Vec<exon.servers.Server> needs { std.sys.Fs, std.sys.Stdio } fails { Refusal } {
+    let book = exon.servers.parse(read_text_file(paths.servers)?)
+    report_servers(paths, book)
+    // Not being able to read ssh's own file is ssh's business, not a reason to stop here.
+    let configured = read_text_file(paths.ssh_config) ?? ""
+    exon.servers.together(book.servers, exon.servers.read_ssh_config(configured))
+}
+
+priv fn report_servers(paths: Paths, book: exon.servers.Book) needs { std.sys.Stdio } {
+    for p in book.problems {
+        let place = if p.name.is_empty() { "" } else { " [${p.name}]" }
+        std.sys.Stdio.eprintln("exon: ${paths.servers}$place: ${p.message}")
+    }
+}
+
+priv fn find_server(paths: Paths, name: str) -> exon.servers.Server needs { std.sys.Fs, std.sys.Stdio } fails { Refusal } {
+    for s in all_servers(paths)? { if s.name == name { return s.clone() } }
+    fail Refusal { message: "no server `$name`. Try `exon server` to see yours." }
+}
+
+priv fn list_servers(paths: Paths) needs { std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let servers = all_servers(paths)?
+    if servers.is_empty() {
+        say("No servers yet. Save one with: exon server add web01 me@10.0.0.5")?
+        return
+    }
+    let width: u64 = 0
+    for s in servers { width = std.num.max(width, s.name.len()) }
+    for s in servers {
+        let gap = ""
+        for _i in s.name.len()..width + 2 { gap.push(" ") }
+        let place = if s.from_ssh_config { "in ~/.ssh/config" } else { s.address.text() }
+        say(if s.about.is_empty() || s.from_ssh_config { "${s.name}$gap$place" } else { "${s.name}$gap$place  ${s.about}" })?
+    }
+}
+
+priv fn add_server(paths: Paths, args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let words: Vec<str> = []
+    let key = ""
+    let through = ""
+    let about = ""
+    let check = true
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--no-check" {
+            check = false
+            continue
+        }
+        if !a.starts_with("--") {
+            words.push(a)
+            continue
+        }
+        if i >= args.len() { fail Refusal { message: "`$a` needs a value" } }
+        let value = args[i].clone()
+        i += 1
+        match a {
+            "--key" => key = value
+            "--through" => through = value
+            "--about" => about = value
+            _ => fail Refusal { message: "unknown option `$a`" }
+        }
+    }
+    if words.len() != 2 { fail Refusal { message: "it needs a name and an address, for example: exon server add web01 me@10.0.0.5" } }
+    let s = try {
+        let made = exon.servers.Server { key, through, about, check, ..exon.servers.Server.new(words[0], exon.servers.Address.parse(words[1])?)? }
+        made.check_details()?
+        made
+    } catch { exon.servers.Refused { message } => fail Refusal { message: "can't save `${words[0]}`: $message" } }
+    write_servers(paths, .Save { server: s.clone() })?
+    say("Saved ${s.name}. Connect from EXON's palette, or with: exon server connect ${s.name}")?
+}
+
+enum ServerChange {
+    Save { server: exon.servers.Server }
+    Remove { name: str }
+    /// Creates the file, with its explanation, if it is missing.
+    Touch
+}
+
+priv fn write_servers(paths: Paths, change: ServerChange) needs { std.sys.Fs } fails { Refusal } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(paths.servers)?)?
+        std.sys.Fs.with_lock("${paths.servers}.lock", .Exclusive) { () -> () =>
+            let text = read_text_file(paths.servers)?
+            let next = match change {
+                .Save(s) => exon.servers.upsert(text, s)?
+                .Remove(name) => exon.servers.remove(text, name)?
+                .Touch => if text.is_empty() { "${exon.servers.HEADER.trim()}\n" } else { text }
+            }
+            std.sys.Fs.write_atomic(paths.servers, std.bytes.of_str(next).view_of())?
+        }?
+    } catch {
+        std.sys.IoError { kind, path } => fail Refusal { message: "can't write $path: ${describe(kind)}" }
+        toml.EditError.Parse { error } => fail Refusal { message: "${paths.servers} line ${error.line}: ${error.msg}" }
+        toml.EditError.NotFound { path } => fail Refusal { message: "no `$path` in ${paths.servers}" }
+        toml.EditError.Conflict { path, msg } => fail Refusal { message: "can't change `$path` in ${paths.servers}: $msg" }
+        NotFound { .. } => fail Refusal { message: "no folder for ${paths.servers}" }
+        Refusal { message } => fail Refusal { message }
+    }
+}
+
+/// Says for each server whether it answers. Status 1 when one of them doesn't.
+priv fn check_servers(paths: Paths, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Refusal, std.sys.IoError }
+{
+    let list: Vec<exon.servers.Server> = []
+    if args.len() > 0 {
+        for name in args { list.push(find_server(paths, name)?) }
+    } else {
+        for s in all_servers(paths)? { if s.check && !s.from_ssh_config { list.push(s.clone()) } }
+    }
+    let result: u8 = 0
+    for s in list {
+        if s.from_ssh_config || !s.through.is_empty() {
+            say("${s.name}: can't be checked from here, because only ssh knows the way to it")?
+            continue
+        }
+        match exon.reach.look(s.address.host, (s.address.port ?? 22).to_u16()) {
+            .Up(ms) => say("${s.name}: up, $ms ms")?
+            .Down => {
+                say("${s.name}: down")?
+                result = 1
+            }
+            .NoName => {
+                say("${s.name}: `${s.address.host}` was not found")?
+                result = 1
+            }
+        }
+    }
+    result
+}
+
+/// Runs `ssh` in this terminal. Its keys, questions and exit status are its own.
+priv fn connect(paths: Paths, name: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refusal, std.sys.IoError }
+{
+    let s = find_server(paths, name)?
+    let cmd = std.sys.command("ssh")
+    cmd.args = s.ssh_args(all_servers(paths)?, std.sys.Env.var_non_empty("HOME") ?? "")
+    let child = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    } catch {
+        std.sys.IoError { kind, path } => if kind is .NotFound { fail Refusal { message: "ssh is not installed" } } else { fail std.sys.IoError { kind, path } }
+    }
+    match child.wait()? {
+        .Code { code } => code
+        .Signal { number } => 128 + std.num.min(number, 127)
+        .Unknown => 1
+    }
+}
+
+priv fn edit_servers(paths: Paths) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    write_servers(paths, .Touch)?
+    open_editor(paths.servers)?
+    let book = exon.servers.parse(read_text_file(paths.servers)?)
+    report_servers(paths, book)
+    if book.problems.is_empty() { 0 } else { 1 }
+}
+
+priv fn only_server(args: [str], verb: str) -> str fails { Refusal } {
+    if args.len() != 1 { fail Refusal { message: "`server $verb` needs one server name" } }
+    args[0].clone()
+}
