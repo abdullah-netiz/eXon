@@ -1,0 +1,16 @@
+/// `exon.settings`: the settings file. Pure: it turns text into settings and settings into text;
+/// the window and the command line read and write the file.
+Package {
+    name: "exon.settings"
+    caps: []
+    deps: [
+        Dep { name: "exon.boot", caps: [] }
+        Dep { name: "exon.commands", caps: [] }
+        Dep { name: "exon.theme", caps: [] }
+        Dep { name: "toml", source: .Blood }
+    ]
+    batches: [
+        Batch { name: "exon.settings", include: ["pkg/settings/*.blood"], exclude: ["pkg/settings/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/settings/*_tests.blood"] }
+    ]
+}

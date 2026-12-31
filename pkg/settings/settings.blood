@@ -1,0 +1,242 @@
+/// What a person can choose, and how the file spells it.
+///
+/// A mistake never takes the other settings down: `read` keeps the usual value for that one and
+/// says what is wrong.
+namespace exon.settings
+
+pub const MIN_FONT: f32 = 7.0
+pub const MAX_FONT: f32 = 32.0
+pub const USUAL_FONT: f32 = 12.5
+priv const MAX_SCROLLBACK: u64 = 200_000
+
+@derive(Eq, Show)
+pub struct Settings {
+    pub colors: exon.theme.Colors
+    pub startup: exon.boot.Style
+    pub font_size: f32
+    pub cursor_blink: bool
+    /// Lines kept per terminal.
+    pub scrollback: u64
+    /// Whether the side panels are open when EXON starts.
+    pub show_panels: bool
+    pub docks: Docks
+    pub keys: exon.commands.Keymap
+}
+
+pub fn Settings.usual() -> Settings {
+    Settings {
+        colors: exon.theme.Colors {}, startup: .Glitch, font_size: USUAL_FONT, cursor_blink: true, scrollback: 10_000
+        show_panels: true, docks: Docks.usual(), keys: exon.commands.Keymap.usual()
+    }
+}
+
+pub struct Loaded {
+    pub settings: Settings
+    /// One line each, for the person who wrote the file.
+    pub problems: Vec<str>
+}
+
+pub fn read(text: str) -> Loaded {
+    let out = Loaded { settings: Settings.usual(), problems: [] }
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => {
+            out.problems.push("line $line: $msg")
+            return out
+        }
+    }
+    let .Table(entries) = doc else { return out }
+    for e in entries {
+        match e.key {
+            "colors" | "text" | "panels" | "keys" => {
+                let .Table(fields) = e.value else {
+                    out.problems.push("${e.key}: expected a [${e.key}] section")
+                    continue
+                }
+                if e.key == "keys" { out.read_keys(fields) } else { for f in fields { out.one("${e.key}.${f.key}", f.value) } }
+            }
+            _ => out.one(e.key, e.value)
+        }
+    }
+    out
+}
+
+/// Reads one setting, named by its full path.
+priv fn Loaded.one(mut out: Loaded, path: str, v: toml.Value) {
+    try { apply(mut out.settings, path, v)? } catch { Wrong { message } => out.problems.push("$path: $message") }
+}
+
+priv struct Wrong { message: str }
+
+priv fn apply(mut s: Settings, path: str, v: toml.Value) fails { Wrong } {
+    match path {
+        "startup" => s.startup = match text_of(v)? {
+            "glitch" => .Glitch
+            "still" => .Still
+            "off" => .Off
+            _ => fail Wrong { message: "use glitch, still or off" }
+        }
+        "colors.theme" => {
+            let name = text_of(v)?
+            let names = exon.theme.builtin_names()
+            if !names.contains(name) { fail Wrong { message: "no theme `$name`. Use one of: ${std.text.join(names, ", ")}" } }
+            s.colors.theme = name
+        }
+        "colors.accent" => s.colors.accent = .Some(color_of(v)?)
+        "colors.background" => s.colors.background = .Some(color_of(v)?)
+        "colors.strength" => s.colors.tuning.saturation = number_of(v, 0.0, 2.0)?
+        "colors.brightness" => s.colors.tuning.lightness = number_of(v, -0.5, 0.5)?
+        "colors.blend" => s.colors.tuning.unify = number_of(v, 0.0, 1.0)?
+        "text.size" => s.font_size = number_of(v, MIN_FONT, MAX_FONT)?
+        "text.cursor_blink" => s.cursor_blink = flag_of(v)?
+        "text.scrollback" => s.scrollback = number_of(v, 0.0, MAX_SCROLLBACK.to_f32())?.to_u64()
+        "panels.show" => s.show_panels = flag_of(v)?
+        "panels.left" => {
+            let list = panels_of(v)?
+            for p in list { s.docks = s.docks.without(p) }
+            s.docks.left = move list
+        }
+        "panels.right" => {
+            let list = panels_of(v)?
+            for p in list { s.docks = s.docks.without(p) }
+            s.docks.right = move list
+        }
+        _ => fail Wrong { message: "there is no such setting" }
+    }
+}
+
+priv fn Loaded.read_keys(mut out: Loaded, fields: Vec<toml.Entry>) {
+    let choices: Vec<exon.commands.KeyChoice> = []
+    for f in fields {
+        let .Some(action) = exon.commands.Action.from_name(f.key) else {
+            out.problems.push("keys.${f.key}: there is no such action")
+            continue
+        }
+        try {
+            let text = text_of(f.value)?
+            choices.push(exon.commands.KeyChoice { action, chord: if text.trim().is_empty() { .None } else { .Some(exon.commands.Chord.parse(text)?) } })
+        } catch {
+            Wrong { message } => out.problems.push("keys.${f.key}: $message")
+            exon.commands.BadChord { message } => out.problems.push("keys.${f.key}: $message")
+        }
+    }
+    let (keys, clashes) = exon.commands.Keymap.new(choices)
+    out.settings.keys = move keys
+    for c in clashes { out.problems.push("keys.$c") }
+}
+
+priv fn text_of(v: toml.Value) -> str fails { Wrong } {
+    let .Str(s) = v else { fail Wrong { message: "put the value in quotes" } }
+    s.clone()
+}
+
+priv fn flag_of(v: toml.Value) -> bool fails { Wrong } {
+    let .Bool(b) = v else { fail Wrong { message: "use true or false" } }
+    b
+}
+
+priv fn number_of(v: toml.Value, least: f32, most: f32) -> f32 fails { Wrong } {
+    let n = match v {
+        .Int(i) => i.to_f32()
+        .Float(f) => f.to_f32()
+        _ => fail Wrong { message: "use a number" }
+    }
+    if !(n >= least && n <= most) { fail Wrong { message: "use a number from ${number(least)} to ${number(most)}" } }
+    n
+}
+
+priv fn color_of(v: toml.Value) -> exon.theme.Rgb fails { Wrong } {
+    let .Some(c) = exon.theme.Rgb.parse(text_of(v)?) else { fail Wrong { message: "write a color as \"#RRGGBB\"" } }
+    c
+}
+
+priv fn panels_of(v: toml.Value) -> Vec<Panel> fails { Wrong } {
+    let .Array(items) = v else { fail Wrong { message: "use a list, for example [\"cpu\", \"memory\"]" } }
+    let out: Vec<Panel> = []
+    for item in items {
+        let name = text_of(item)?
+        let .Some(p) = Panel.from_name(name) else {
+            fail Wrong { message: "no panel `$name`. Use any of: ${std.text.join([p.name() for p in panels()], ", ")}" }
+        }
+        if !out.contains(p) { out.push(p) }
+    }
+    out
+}
+
+// Writing
+
+pub enum Change {
+    /// Picking a theme drops an accent or background chosen by hand, which would hide it.
+    Theme { name: str }
+    Tuning { tuning: exon.theme.Tuning }
+    FontSize { size: f32 }
+    Docks { docks: Docks }
+    Key { action: exon.commands.Action, chord: Option<exon.commands.Chord> }
+}
+
+/// The file with one change made. Every other line and comment stays as it was.
+pub fn change(text: str, c: Change) -> str fails { toml.EditError } {
+    let base = if text.trim().is_empty() { template() } else { text.clone() }
+    match c {
+        .Theme(name) => {
+            let out = set(base, "colors.theme", toml.format_toml_string(name))?
+            let plain = toml.delete_path_with(out, "colors.accent", true, toml.Spec.V1_1)?
+            toml.delete_path_with(plain, "colors.background", true, toml.Spec.V1_1)?
+        }
+        .Tuning(t) => {
+            let one = set(base, "colors.strength", number(t.saturation))?
+            let two = set(one, "colors.brightness", number(t.lightness))?
+            set(two, "colors.blend", number(t.unify))?
+        }
+        .FontSize(size) => set(base, "text.size", number(size))?
+        .Docks(d) => set(set(base, "panels.left", names(d.left))?, "panels.right", names(d.right))?
+        .Key { action, chord } => set(base, "keys.${action.name()}", toml.format_toml_string(if chord is .Some(k) { k.text() } else { "" }))?
+    }
+}
+
+priv fn set(text: str, path: str, value: str) -> str fails { toml.EditError } { toml.set_value_with(text, path, value, toml.Spec.V1_1)? }
+
+priv fn names(list: Vec<Panel>) -> str { "[${std.text.join([toml.format_toml_string(p.name()) for p in list], ", ")}]" }
+
+/// At most two decimals, and always a TOML number.
+pub fn number(n: f32) -> str {
+    let hundredths = std.f32.round(n * 100.0)
+    if hundredths == 0.0 { return "0" }
+    let out = std.text.fmt_f64_fixed(hundredths.to_f64() / 100.0, 2)
+    while out.ends_with("0") { out = out[0..out.len() - 1].clone() }
+    if out.ends_with(".") { out[0..out.len() - 1].clone() } else { out }
+}
+
+/// A new file: every setting with its usual value, and every key as a comment to copy.
+pub fn template() -> str {
+    let out = """
+# EXON settings. Changes apply as soon as you save this file.
+# The command palette (Ctrl+Shift+P) changes the same settings for you.
+
+startup = "glitch"          # the opening animation: glitch, still or off
+
+[colors]
+theme = "amber"             # amber, copper, green, cyan, magenta or mono
+strength = 1                # 0 is grey, 1 is as designed, 2 is vivid
+brightness = 0              # -0.5 darker to 0.5 lighter
+blend = 0.35                # how far terminal colors lean to the theme: 0 to 1
+# accent = "#FF9F2E"        # your own colors, in place of the theme's
+# background = "#070605"
+
+[text]
+size = 12.5
+cursor_blink = true
+scrollback = 10000          # lines kept in each new terminal
+
+[panels]
+show = true                 # open when EXON starts
+# Any of: system, cpu, memory, disk, processes, network, keywords. Leave one out to hide it.
+left = ["system", "cpu", "memory", "disk", "processes"]
+right = ["network", "keywords"]
+
+[keys]
+# Remove the # to change a key. An empty "" means no key.
+""".trim()
+    out.push("\n")
+    for a in exon.commands.actions() { out.push("# ${a.name()} = \"${a.usual_key()}\"\n") }
+    out
+}

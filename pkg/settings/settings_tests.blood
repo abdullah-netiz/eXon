@@ -1,0 +1,102 @@
+namespace exon.settings
+
+test "the new file says exactly what EXON does without one" {
+    let made = read(template())
+    assert made.problems.is_empty()
+    assert made.settings == Settings.usual()
+    assert read("").settings == Settings.usual()
+}
+
+test "every key in the new file works once its # is removed" {
+    let text = ""
+    for line in template().lines() {
+        let named = false
+        for a in exon.commands.actions() { if line.starts_with("# ${a.name()} = ") { named = true } }
+        text.push(if named { "${line[2..line.len()]}\n" } else { "$line\n" })
+    }
+    let made = read(text)
+    assert made.problems.is_empty() && made.settings.keys == Settings.usual().keys
+}
+
+test "settings are read" {
+    let s = read("""
+startup = "off"
+[colors]
+theme = "cyan"
+accent = "#102030"
+strength = 0.5
+[text]
+size = 15
+cursor_blink = false
+scrollback = 500
+[panels]
+show = false
+left = ["network"]
+[keys]
+split_right = "ctrl+shift+e"
+zoom = ""
+""")
+    assert s.problems.is_empty()
+    let got = s.settings
+    assert got.startup is .Off && got.colors.theme == "cyan" && got.colors.accent == .Some(exon.theme.Rgb.hex(0x102030))
+    assert got.colors.tuning.saturation == 0.5 && got.font_size == 15.0 && !got.cursor_blink && got.scrollback == 500 && !got.show_panels
+    // Moving a panel to one side takes it off the other.
+    assert got.docks == Docks { left: [.Network], right: [.Keywords] }
+    assert got.keys.chord_of(.Zoom) is .None && got.keys.find(exon.commands.Chord.parse("ctrl+shift+e")?) == .Some(.SplitRight)
+}
+
+test "one mistake is reported and the rest still applies" {
+    for (bad, about) in [
+        ("[colors]\ntheme = \"beige\"", "colors.theme: no theme `beige`"), ("[text]\nsize = 90", "text.size: use a number from 7 to 32")
+        ("[text]\nsize = nan", "text.size: use a number from"), ("[text]\nsize = \"big\"", "text.size: use a number")
+        ("[text]\ncolour = 1", "text.colour: there is no such setting"), ("sound = true", "sound: there is no such setting")
+        ("[colors]\naccent = \"red\"", "colors.accent: write a color"), ("[panels]\nleft = [\"clock\"]", "panels.left: no panel `clock`")
+        ("[panels]\nleft = \"cpu\"", "panels.left: use a list"), ("[keys]\nfly = \"ctrl+shift+x\"", "keys.fly: there is no such action")
+        ("[keys]\nzoom = \"ctrl+c\"", "keys.zoom: programs in the terminal need Ctrl+C"), ("keys = 4", "keys: expected a [keys] section")
+        ("[keys]\nzoom = \"ctrl+shift+k\"\nfind = \"ctrl+shift+k\"", "keys.find: Ctrl+Shift+K is already used by zoom")
+    ] {
+        let got = read("startup = \"still\"\n$bad")
+        assert got.problems.len() == 1 && got.problems[0].starts_with(about)
+        assert got.settings.startup is .Still
+    }
+    let broken = read("startup = \n")
+    assert broken.problems.len() == 1 && broken.settings == Settings.usual()
+}
+
+test "a change keeps the person's own lines" {
+    let mine = "# mine\nstartup = \"off\"   # fast\n\n[colors]\n# blue phase\ntheme = \"cyan\"\naccent = \"#112233\"\n"
+    let out = change(mine, .Theme { name: "green" })?
+    assert out.contains("# mine") && out.contains("# fast") && out.contains("# blue phase")
+    let s = read(out)
+    assert s.problems.is_empty() && s.settings.colors.theme == "green" && s.settings.colors.accent is .None && s.settings.startup is .Off
+}
+
+test "every change can be read back" {
+    let e = exon.commands.Chord.parse("ctrl+plus")?
+    let docks = Docks.usual().with(.Processor, false).without(.Disk)
+    let tuning = exon.theme.Tuning { saturation: 1.35, lightness: -0.12, unify: 0.0 }
+    for start in ["", template()] {
+        let text = change(start, .Tuning { tuning })?
+        text = change(text, .FontSize { size: 13.5 })?
+        text = change(text, .Docks { docks: docks.clone() })?
+        text = change(text, .Key { action: .Zoom, chord: .Some(e) })?
+        text = change(text, .Key { action: .PopOut, chord: .None })?
+        text = change(text, .Key { action: .BiggerText, chord: .None })?
+        let got = read(text)
+        assert got.problems.is_empty()
+        assert got.settings.colors.tuning == tuning && got.settings.font_size == 13.5 && got.settings.docks == docks
+        assert got.settings.keys.find(e) == .Some(.Zoom) && got.settings.keys.chord_of(.PopOut) is .None
+    }
+}
+
+test "panels move between docks without doubling" {
+    let d = Docks.usual().with(.Network, true)
+    assert d.left.len() == 6 && d.right == [.Keywords]
+    assert d.with(.Network, true) == d
+    assert !d.without(.Network).shows(.Network) && d.shows(.Network)
+}
+
+test "numbers are short and exact" {
+    assert number(12.5) == "12.5" && number(1.0) == "1" && number(0.0) == "0" && number(-0.12) == "-0.12" && number(0.35) == "0.35"
+    assert number(-0.001) == "0" && number(100.0) == "100"
+}
