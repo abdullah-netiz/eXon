@@ -48,7 +48,7 @@ test "the sampler wakes just after each second" {
 }
 
 priv fn pane(id: u64, cwd: str) -> Pane {
-    Pane { id, title: "t$id", cwd: cwd.clone(), running: true, shell_since: .None, state: ui.terminal.PaneState.new(24, 80, .Dark) }
+    Pane { id, title: "t$id", cwd: cwd.clone(), running: true, launch: .Shell, started_ns: 0, state: ui.terminal.PaneState.new(24, 80, .Dark) }
 }
 
 /// Tabs with one pane each, numbered from 1.
@@ -61,7 +61,7 @@ priv fn sample_frame(w: f32, tabs: u64) -> Frame {
     }
     Frame {
         w, h: 800.0, focused: true, palette: exon.theme.Palette.default(), clock: "", date: "", vitals: Vitals.empty()
-        panes: move panes, tabs: move list, active: 0, home: "/home/me", keywords: [], panels: true, popped: []
+        panes: move panes, tabs: move list, active: 0, home: "/home/me", keywords: [], servers: [], seen: [], panels: true, popped: []
         settings: exon.settings.Settings.usual(), problem: "", hint: "", commands: .None
         boot: exon.boot.Boot.start(.Off, 0, 0).frame(0)
     }
@@ -81,7 +81,7 @@ test "side panels step aside in a narrow window" {
     let wide = sample_frame(1360.0, 1)
     let narrow = sample_frame(700.0, 1)
     assert wide.shows_panels() && !narrow.shows_panels()
-    assert narrow.slots().is_empty() && wide.slots().len() == 7
+    assert narrow.slots().is_empty() && wide.slots().len() == 8
     assert narrow.workspace().w > 660.0
     assert wide.workspace().w > 800.0
 }
@@ -108,7 +108,8 @@ test "popping out every panel of a dock gives the terminal its space" {
     let f = sample_frame(1360.0, 1)
     let before = f.workspace().w
     f.popped.push(.Network)
-    assert f.workspace().w == before && f.slots().len() == 6
+    assert f.workspace().w == before && f.slots().len() == 7
+    f.popped.push(.Servers)
     f.popped.push(.Keywords)
     assert f.workspace().w == before + RIGHT + GAP
 }
@@ -159,7 +160,7 @@ test "a damaged session is not used" {
     assert read_session("") is .None
     assert read_session("{\"version\":1}") is .None
     assert read_session("{\"version\":2,\"active\":0,\"tabs\":[]}") is .None
-    let node = SavedNode { kind: "across", share: 0.5, cwd: "" }
+    let node = SavedNode { kind: "across", share: 0.5, cwd: "", server: .None }
     assert SavedTab { focused: 0, nodes: [node.clone()] }.tree(1) is .None
     assert SavedTab { focused: 0, nodes: [SavedNode { kind: "circle", ..node }] }.tree(1) is .None
     assert SavedTab { focused: 0, nodes: [] }.tree(1) is .None
@@ -210,16 +211,16 @@ test "a dial moves in steps, stops at its ends, and comes back exactly" {
     let f = sample_frame(1360.0, 1)
     let c = palette(f, "text size")
     c.turn(true)
-    assert c.draft.font_size == 13.0 && c.note(.Turn { dial: .TextSize }, f.settings) == "13"
+    assert c.draft.font_size == 13.0 && c.note(.Turn { dial: .TextSize }, f) == "13"
     c.turn(false)
     assert c.draft == f.settings
     for _i in 0..100u64 { c.turn(false) }
     assert c.draft.font_size == exon.settings.MIN_FONT
     let b = palette(f, "brightness")
     for _i in 0..3u64 { b.turn(true) }
-    assert b.note(.Turn { dial: .Brightness }, f.settings) == "+6%"
+    assert b.note(.Turn { dial: .Brightness }, f) == "+6%"
     for _i in 0..3u64 { b.turn(false) }
-    assert b.note(.Turn { dial: .Brightness }, f.settings) == "0%"
+    assert b.note(.Turn { dial: .Brightness }, f) == "0%"
     // On another line, Left and Right do nothing.
     let other = palette(f, "split right")
     other.turn(true)
@@ -272,10 +273,91 @@ test "the palette fits a small window" {
 test "panels go where the settings put them" {
     let f = sample_frame(1360.0, 1)
     f.settings.docks = exon.settings.Docks { left: [.Keywords, .Processes], right: [.Processor] }
+    f.keywords = [std.text.show(i) for i in 0..60u64]
     let slots = f.slots()
     assert [s.panel for s in slots] == [exon.settings.Panel.Keywords, .Processes, .Processor]
     // Two lists share the dock evenly.
     assert std.f32.abs(slots[0].rect.h - slots[1].rect.h) < 1.0 && slots[2].rect.x > slots[0].rect.x
     f.settings.docks = exon.settings.Docks { left: [], right: [.Processor] }
     assert f.workspace().x == GAP
+}
+
+/// A frame with three saved servers, one of them reached through another, and one from ssh's file.
+priv fn server_frame() -> Frame {
+    let f = sample_frame(1360.0, 1)
+    let saved = exon.servers.parse("[web]\naddress = \"me@10.0.0.5\"\nabout = \"Shop\"\n[db]\naddress = \"db\"\nthrough = \"web\"\n[old]\naddress = \"old\"\ncheck = false\n").servers
+    f.servers = exon.servers.together(saved, exon.servers.read_ssh_config("Host lab\n"))
+    f
+}
+
+test "only servers that can answer for themselves are looked at" {
+    assert [may_look(s) for s in server_frame().servers] == [true, false, false, false]
+}
+
+test "the panel says how each server is" {
+    let f = server_frame()
+    assert [f.server_state(s).0.clone() for s in f.servers] == ["...", "through web", "", "ssh config"]
+    f.seen = [Seen { name: "web", reach: .Up { ms: 14 } }]
+    assert f.server_state(f.servers[0]) == ("14 ms", Tone.Good)
+    f.seen = [Seen { name: "web", reach: .Down }]
+    assert f.server_state(f.servers[0]) == ("down", Tone.Bad)
+    f.panes[0].launch = .Server { name: "web" }
+    assert f.server_state(f.servers[0]) == ("connected", Tone.Live)
+    f.panes[0].running = false
+    assert f.server_state(f.servers[0]).0 == "down"
+}
+
+test "a click on a server's line finds that server" {
+    let f = server_frame()
+    let r = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    for s in f.slots() { if s.panel is .Servers { r = s.rect } }
+    assert r.w > 0.0
+    for i in 0..4u64 { assert f.spot_at(r.x + 20.0, r.y + HEAD + 2.0 + ROW * i.to_f32()) == .Server { index: i } }
+    assert f.spot_at(r.x + 20.0, r.y + 5.0) == .Nothing
+    assert f.server_line(r, r.x + 20.0, r.y + r.h - 1.0) is .None
+}
+
+test "short lists leave their room to longer ones" {
+    let f = server_frame()
+    f.keywords = [std.text.show(i) for i in 0..60u64]
+    let slots = f.slots()
+    let servers = slots[slots.len() - 2].rect
+    let keywords = slots[slots.len() - 1].rect
+    assert servers.h == HEAD + ROW * 4.0 + 4.0 && keywords.h > 300.0
+    assert std.f32.abs(keywords.y + keywords.h - (f.h - STATUS - 4.0)) < 1.0
+}
+
+test "the palette finds a server by name, address or purpose" {
+    let f = server_frame()
+    for query in ["server web", "10.0.0.5", "shop"] { assert palette(f, query).chosen() == .Some(.Connect { name: "web" }) }
+    assert palette(f, "lab").chosen() == .Some(.Connect { name: "lab" })
+}
+
+test "leaving a shell or a server is not a failure, but losing one is" {
+    let p = pane(1, "/")
+    assert !ended_normally(p, .Exited(1), 500_000_000) && ended_normally(p, .Exited(130), 2_000_000_000)
+    assert !ended_normally(p, .Signaled(9), 2_000_000_000)
+    p.launch = .Server { name: "web" }
+    assert ended_normally(p, .Exited(130), 0) && !ended_normally(p, .Exited(255), 2_000_000_000)
+    p.launch = .Program { args: ["x"] }
+    assert !ended_normally(p, .Exited(1), 2_000_000_000)
+}
+
+test "a pane says how its program ended, on one line" {
+    assert ending(.Server { name: "web" }, .Exited(255)) == "\r\n[web: the connection ended - Enter connects again, Ctrl+Shift+W closes]\r\n"
+    assert ending(.Shell, .Signaled(9)).contains("the shell was stopped by signal 9")
+}
+
+test "a session remembers which server a pane was for" {
+    let f = server_frame()
+    f.panes[0].launch = .Server { name: "web" }
+    let s = read_session(std.json.encode(f.session())) ?? Session { version: 0, active: 0, tabs: [] }
+    assert s.tabs[0].nodes[0].server == .Some("web")
+    // Written before there were servers.
+    let old = read_session("{\"version\":1,\"active\":0,\"tabs\":[{\"focused\":0,\"nodes\":[{\"kind\":\"pane\",\"share\":0,\"cwd\":\"/etc\"}]}]}")
+    assert old is .Some(o) && o.tabs[0].nodes[0].cwd == "/etc" && o.tabs[0].nodes[0].server is .None
+}
+
+test "the last character is taken off whole" {
+    assert without_last("né") == "n" && without_last("a") == "" && without_last("") == ""
 }

@@ -24,6 +24,8 @@ pub struct Home {
     pub state: str
     pub keywords_file: str
     pub settings_file: str
+    pub servers_file: str
+    pub ssh_config: str
     /// Set by EXON for itself; shells start without it.
     pub private: Vec<str>
     pub keywords_bin: str
@@ -36,6 +38,8 @@ pub fn locate_home() -> Home needs { std.sys.Env } {
         state: std.path.join(xdg("XDG_STATE_HOME", dir, ".local/state"), "exon")
         keywords_file: std.path.join(xdg("XDG_CONFIG_HOME", dir, ".config"), "exon/keywords.toml")
         settings_file: std.path.join(xdg("XDG_CONFIG_HOME", dir, ".config"), "exon/settings.toml")
+        servers_file: std.path.join(xdg("XDG_CONFIG_HOME", dir, ".config"), "exon/servers.toml")
+        ssh_config: std.path.join(dir, ".ssh/config")
         private: []
         keywords_bin: std.path.join(xdg("XDG_DATA_HOME", dir, ".local/share"), "exon/bin")
         dir

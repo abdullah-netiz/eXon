@@ -20,14 +20,23 @@ priv const TINY: f32 = 9.5
 @derive(Copy, Eq)
 pub enum Msg { Idle }
 
+/// What runs in a pane.
+@derive(Eq, Show)
+pub enum Launch {
+    Shell
+    Program { args: Vec<str> }
+    /// `ssh` to a saved server.
+    Server { name: str }
+}
+
 /// One shell and what it shows.
 pub struct Pane {
     pub id: u64
     pub title: str
     pub cwd: str
     pub running: bool
-    /// When it started, if it is a shell and not a single program.
-    pub shell_since: Option<u64>
+    pub launch: Launch
+    pub started_ns: u64
     pub state: ui.terminal.PaneState
 }
 
@@ -52,6 +61,9 @@ pub struct Frame {
     /// The home folder, which the status bar writes as `~`.
     pub home: str
     pub keywords: Vec<str>
+    pub servers: Vec<exon.servers.Server>
+    /// The last answer from each server that was looked at.
+    pub seen: Vec<Seen>
     pub panels: bool
     /// Panels in windows of their own.
     pub popped: Vec<exon.settings.Panel>

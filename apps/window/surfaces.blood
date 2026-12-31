@@ -154,6 +154,20 @@ priv fn mark_panels(mut app: App, panels: Vec<exon.settings.Panel>) {
     }
 }
 
+/// Whether a panel is on screen, docked or in its own window.
+priv fn panel_visible(app: App, panel: exon.settings.Panel) -> bool {
+    for s in app.windows {
+        if s.hidden_since is .Some(_) { continue }
+        let shown = match s.look.shows {
+            .Main => app.frame.slots().any { slot => slot.panel == panel }
+            .Panel(p) => p == panel
+            .Pane(_) => false
+        }
+        if shown { return true }
+    }
+    false
+}
+
 priv fn mark_main(mut app: App) { if !app.windows.is_empty() { app.windows[0].dirty = true } }
 
 /// True when somebody can see live readings. The sampler rests otherwise.

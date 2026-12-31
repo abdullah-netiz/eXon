@@ -9,6 +9,8 @@ Package {
         Dep { name: "exon.commands", caps: [] }
         Dep { name: "exon.keywords", caps: [] }
         Dep { name: "exon.layout", caps: [] }
+        Dep { name: "exon.reach", caps: [.Clock, .Net, .Process] }
+        Dep { name: "exon.servers", caps: [] }
         Dep { name: "exon.settings", caps: [] }
         Dep { name: "exon.telemetry", caps: [] }
         Dep { name: "exon.theme", caps: [] }

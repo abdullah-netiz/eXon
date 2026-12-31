@@ -15,6 +15,8 @@ pub struct SavedNode {
     pub kind: str
     pub share: f64
     pub cwd: str
+    /// The saved server this pane was connected to. Missing in files from before servers.
+    pub server: Option<str>
 }
 
 @derive(std.Json, Eq, Show)
@@ -48,11 +50,16 @@ priv fn Frame.saved_tab(f: Frame, tree: exon.layout.Tree) -> SavedTab {
     let seen: u64 = 0
     for node in tree.nodes() {
         match node {
-            .Split { axis, share } => nodes.push(SavedNode { kind: if axis is .Across { "across" } else { "down" }, share: share.to_f64(), cwd: "" })
+            .Split { axis, share } => nodes.push(SavedNode { kind: if axis is .Across { "across" } else { "down" }, share: share.to_f64(), cwd: "", server: .None })
             .Pane(id) => {
                 if id == tree.focused { focused = seen }
                 seen += 1
-                nodes.push(SavedNode { kind: "pane", share: 0.0, cwd: if f.pane_index(id) is .Some(i) { f.panes[i].cwd.clone() } else { "" } })
+                let node = SavedNode { kind: "pane", share: 0.0, cwd: "", server: .None }
+                if f.pane_index(id) is .Some(i) {
+                    node.cwd = f.panes[i].cwd.clone()
+                    if f.panes[i].launch is .Server(name) { node.server = .Some(name.clone()) }
+                }
+                nodes.push(move node)
             }
         }
     }
@@ -91,12 +98,15 @@ priv fn restore(mut app: App, shells: view Shells, s: Session, now: u64)
 {
     for tab in s.tabs {
         let .Some(tree) = tab.tree(app.next_id) else { continue }
-        let folders = [n.cwd.clone() for n in tab.nodes if n.kind == "pane"]
+        let saved = [n.clone() for n in tab.nodes if n.kind == "pane"]
         let ids = tree.panes()
         let left = ids.len()
         let places = tree.place(app.frame.workspace(), SPLIT_GAP).panes
         for i in 0..ids.len() {
-            if !start_pane(mut app, shells, ids[i], folders[i], inside(places[i].rect), []) {
+            let place = inside(places[i].rect)
+            if saved[i].server is .Some(name) {
+                add_waiting_pane(mut app, ids[i], name, place, now)
+            } else if !start_pane(mut app, shells, ids[i], saved[i].cwd, place, .Shell) {
                 left -= 1
                 let _ = tree.remove(ids[i])
             }

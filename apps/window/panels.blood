@@ -5,6 +5,8 @@ namespace exon.window
 priv const PANEL_GAP: f32 = 8.0
 priv const HEAD: f32 = 20.0
 priv const ROW: f32 = 16.0
+/// The busiest processes change every few seconds, so their panel keeps a steady height.
+priv const PROCESS_LINES: u64 = 24
 
 @derive(Copy)
 pub struct Slot {
@@ -21,6 +23,7 @@ pub fn panel_window_size(p: exon.settings.Panel) -> (f32, f32) {
         .Disk => (320.0, 90.0)
         .Processes => (340.0, 380.0)
         .Network => (400.0, 270.0)
+        .Servers => (360.0, 260.0)
         .Keywords => (400.0, 380.0)
     }
 }
@@ -38,18 +41,37 @@ priv fn Frame.dock(f: Frame, panels: Vec<exon.settings.Panel>, x: f32, w: f32, m
     let shown = [p for p in panels if !f.popped.contains(p)]
     let y = BAR + 6.0
     let bottom = f.h - STATUS - 4.0
-    // Lists share whatever the other panels leave.
-    let fixed: f32 = 0.0
-    let lists: f32 = 0.0
-    for p in shown { if fixed_height(f, p) is .Some(h) { fixed += h + PANEL_GAP } else { lists += 1.0 } }
-    let list = std.f32.max((bottom - y - fixed - PANEL_GAP * std.f32.max(lists - 1.0, 0.0)) / std.f32.max(lists, 1.0), HEAD + ROW)
+    // Lists share what the other panels leave. One that needs less than its part leaves the rest
+    // to the others, so the shortest is served first.
+    let room = bottom - y + PANEL_GAP
+    let lists: Vec<f32> = []
     for p in shown {
-        let h = fixed_height(f, p) ?? list
-        // Half a point of slack, because shares are rounded.
+        if fixed_height(f, p) is .Some(h) { room -= h + PANEL_GAP } else { lists.push(list_height(f, p)) }
+    }
+    lists.sort_by { a, b => if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal } }
+    let part = room - PANEL_GAP
+    for i in 0..lists.len() {
+        part = room / (lists.len() - i).to_f32() - PANEL_GAP
+        if lists[i] > part { break }
+        room -= lists[i] + PANEL_GAP
+    }
+    for p in shown {
+        let h = fixed_height(f, p) ?? std.f32.max(std.f32.min(list_height(f, p), part), HEAD + ROW)
+        // Half a point of slack, because parts are rounded.
         if y + h > bottom + 0.5 { return }
         slots.push(Slot { panel: p, rect: ui.Rect.new(x, y, w, h) })
         y += h + PANEL_GAP
     }
+}
+
+/// What a list needs to show everything.
+priv fn list_height(f: Frame, p: exon.settings.Panel) -> f32 {
+    let lines = match p {
+        .Servers => f.servers.len()
+        .Keywords => f.keywords.len()
+        _ => PROCESS_LINES
+    }
+    HEAD + ROW * std.num.max(lines, 1).to_f32() + 4.0
 }
 
 /// How tall a panel is in a dock, or `.None` for one that uses any height.
@@ -60,7 +82,7 @@ priv fn fixed_height(f: Frame, p: exon.settings.Panel) -> Option<f32> {
         .Memory => .Some(if f.vitals.memory is .Some(_) { 62.0 } else { HEAD })
         .Disk => .Some(52.0)
         .Network => .Some(170.0)
-        .Processes | .Keywords => .None
+        .Processes | .Servers | .Keywords => .None
     }
 }
 
@@ -85,6 +107,7 @@ pub fn draw_panel(f: Frame, panel: exon.settings.Panel, r: ui.Rect, out: bool, m
         .Disk => pair(mut v, p, body.x, body.y, body.w, "READ", "WRITE", f.vitals.disk)
         .Processes => processes(f, body, mut v)
         .Network => network(f, body, mut v)
+        .Servers => servers_panel(f, body, mut v)
         .Keywords => keywords(f, body, mut v)
     }
 }
@@ -99,6 +122,7 @@ priv fn panel_note(f: Frame, panel: exon.settings.Panel) -> str {
         .Disk => ""
         .Processes => "${f.vitals.process_count}"
         .Network => if f.vitals.interface is .Some(name) { "online  $name" } else { "offline" }
+        .Servers => "${f.servers.len()}"
         .Keywords => "${f.keywords.len()}"
     }
 }

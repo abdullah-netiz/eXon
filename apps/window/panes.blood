@@ -17,7 +17,7 @@ priv fn new_tab(mut app: App, shells: view Shells, cwd: str, now: u64) -> bool
     needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
 {
     let id = app.next_id
-    if !start_pane(mut app, shells, id, cwd, inside(app.frame.workspace()), []) { return false }
+    if !start_pane(mut app, shells, id, cwd, inside(app.frame.workspace()), .Shell) { return false }
     add_tab(mut app, exon.layout.Tree.new(id))
     sync_layout(mut app, shells, now)
     true
@@ -30,30 +30,61 @@ priv fn add_tab(mut app: App, move tree: exon.layout.Tree) {
     app.frame.active = app.frame.tabs.len() - 1
 }
 
-/// Starts a shell, or `program` if one is given, as pane `id`, which the caller puts somewhere.
-priv fn start_pane(mut app: App, shells: view Shells, id: u64, cwd: str, r: ui.Rect, program: [str]) -> bool
+/// Starts what `launch` says as pane `id`, which the caller puts somewhere.
+priv fn start_pane(mut app: App, shells: view Shells, id: u64, cwd: str, r: ui.Rect, launch: Launch) -> bool
     needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
 {
     let size = app.metrics.grid_for(r.w, r.h)
+    // A remembered folder may be gone, for example on a drive that isn't plugged in.
+    let dir = if cwd.is_empty() || (std.sys.Fs.exists(cwd) ?? false) { cwd.clone() } else { app.home.dir.clone() }
+    let .Some(session) = start_session(app, launch, dir, size) else { return false }
+    shells_push_cmd(shells.shared, shells.waker, .Add { shell_id: id, local: move session })
+    add_pane(mut app, id, dir, size, launch, true)
+    true
+}
+
+/// A pane whose server connects when Enter is pressed. EXON may start by itself at login, and
+/// should then not reach out to anything unasked.
+priv fn add_waiting_pane(mut app: App, id: u64, name: str, r: ui.Rect, now: u64) needs { std.sys.Clock } {
+    add_pane(mut app, id, "", app.metrics.grid_for(r.w, r.h), .Server { name: name.clone() }, false)
+    say_in(mut app, app.frame.panes.len() - 1, "[$name - press Enter to connect]\r\n", now)
+}
+
+priv fn add_pane(mut app: App, id: u64, cwd: str, size: vt.GridSize, launch: Launch, running: bool) needs { std.sys.Clock } {
     let state = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, .Dark, app.frame.settings.scrollback, .Other)
     state.set_metrics(app.metrics, app.font_pt)
     state.set_custom_theme(app.theme.clone(), .Dark)
     state.mono_face = ui.FACE_MONO
     state.color_emoji_icons = app.color_icons
     state.cursor_blink_enabled = app.frame.settings.cursor_blink
-    // A remembered folder may be gone, for example on a drive that isn't plugged in.
-    let dir = if cwd.is_empty() || (std.sys.Fs.exists(cwd) ?? false) { cwd.clone() } else { app.home.dir.clone() }
-    let started: Option<ui.terminal.LocalSession> = try { .Some(start_shell(app.home, dir, size, program)?) } catch {
+    let title = match launch {
+        .Shell => "shell"
+        .Program(_) => "editor"
+        .Server(name) => name.clone()
+    }
+    app.next_id = std.num.max(app.next_id, id + 1)
+    app.frame.panes.push(Pane { id, title, cwd: cwd.clone(), running, launch: launch.clone(), started_ns: std.sys.Clock.now(), state: move state })
+}
+
+priv fn start_session(app: App, launch: Launch, dir: str, size: vt.GridSize) -> Option<ui.terminal.LocalSession>
+    needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let program: Vec<str> = []
+    match launch {
+        .Shell => {}
+        .Program(args) => program = args.clone()
+        .Server(name) => {
+            let .Some(server) = app.frame.server(name) else { return .None }
+            program.push("ssh")
+            for a in server.ssh_args(app.frame.servers, app.home.dir) { program.push(a.clone()) }
+        }
+    }
+    try { .Some(start_shell(app.home, dir, size, program.view_of())?) } catch {
         e => {
             report_io("could not start the shell", e)
             .None
         }
     }
-    let .Some(session) = move started else { return false }
-    app.next_id = std.num.max(app.next_id, id + 1)
-    shells_push_cmd(shells.shared, shells.waker, .Add { shell_id: id, local: move session })
-    app.frame.panes.push(Pane { id, title: if program.len > 0 { "editor" } else { "shell" }, cwd: dir, running: true, shell_since: if program.len > 0 { .None } else { .Some(std.sys.Clock.now()) }, state: move state })
-    true
 }
 
 priv fn split_pane(mut app: App, shells: view Shells, axis: exon.layout.Axis, now: u64)
@@ -69,7 +100,7 @@ priv fn split_pane(mut app: App, shells: view Shells, axis: exon.layout.Axis, no
     // Placed first, so the shell starts at its real size and has nothing to redraw.
     let started = false
     for p in app.frame.placement().panes {
-        if p.id == id && p.rect.w >= MIN_PANE_W && p.rect.h >= MIN_PANE_H { started = start_pane(mut app, shells, id, cwd, inside(p.rect), []) }
+        if p.id == id && p.rect.w >= MIN_PANE_W && p.rect.h >= MIN_PANE_H { started = start_pane(mut app, shells, id, cwd, inside(p.rect), .Shell) }
     }
     if !started { app.frame.tabs[t].tree = move before }
     sync_layout(mut app, shells, now)
@@ -169,20 +200,43 @@ priv fn apply_shell_events(mut app: App, shells: view Shells, now: u64) needs { 
                 dispatch(mut app, shells, shell_id, move actions, now, false)
             }
             .Password { shell_id, enabled } => if app.frame.pane_index(shell_id) is .Some(i) { app.frame.panes[i].state.set_password_input(enabled) }
-            .Exited { shell_id, exit_status, status } => {
+            .Exited { shell_id, exit_status, .. } => {
                 let .Some(i) = app.frame.pane_index(shell_id) else { continue }
                 app.frame.panes[i].running = false
-                // `exit` passes on the status of the last command, so for a shell it says nothing.
-                let ended = exit_status is .Exited(_) && app.frame.panes[i].shell_since is .Some(at) && now - std.num.min(at, now) >= SHELL_SETTLED_NS
-                if exit_status.is_success() || ended {
+                if exit_status.is_success() || ended_normally(app.frame.panes[i], exit_status, now) {
                     close_pane(mut app, shells, shell_id, now)
                 } else {
-                    let actions: Vec<ui.terminal.PaneAction> = []
-                    app.frame.panes[i].state.feed("\r\n[$status - press Enter to close]\r\n", now, mut actions)
+                    say_in(mut app, i, ending(app.frame.panes[i].launch, exit_status), now)
                 }
             }
             .StreamClosed { shell_id } => if app.frame.pane_index(shell_id) is .Some(i) { app.frame.panes[i].state.set_password_input(false) }
         }
+    }
+}
+
+/// The line under a pane whose program ended in trouble.
+pub fn ending(launch: Launch, status: pty.ExitStatus) -> str {
+    let how = match status {
+        .Exited(code) => "ended with status $code"
+        .Signaled(n) => "was stopped by signal $n"
+        .Unknown => "ended"
+    }
+    match launch {
+        .Server(name) => "\r\n[$name: the connection ended - Enter connects again, Ctrl+Shift+W closes]\r\n"
+        .Shell => "\r\n[the shell $how - Enter closes]\r\n"
+        .Program(_) => "\r\n[it $how - Enter closes]\r\n"
+    }
+}
+
+/// Whether a status other than 0 still means that the person simply left. `exit` passes on the
+/// status of the last command, so for a shell that got going it says nothing. `ssh` does the same
+/// for the shell at the other end, and keeps 255 for trouble of its own.
+pub fn ended_normally(p: Pane, status: pty.ExitStatus, now: u64) -> bool {
+    let .Exited(code) = status else { return false }
+    match p.launch {
+        .Shell => now - std.num.min(p.started_ns, now) >= SHELL_SETTLED_NS
+        .Server(_) => code != 255
+        .Program(_) => false
     }
 }
 

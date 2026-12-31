@@ -144,6 +144,7 @@ pub struct Snapshot {
     /// How to call each keyword. Read with the vitals, so `exon key add` in a pane shows up here
     /// within a second.
     pub keywords: Vec<str>
+    pub servers: Vec<exon.servers.Server>
 }
 
 /// Between the sampler and the window. `latest` holds at most one reading: a window that falls
@@ -159,6 +160,8 @@ pub struct Feed {
 /// The files a person edits, looked at once a second.
 pub struct Files {
     pub keywords: str
+    pub servers: str
+    pub ssh_config: str
     pub settings: str
     /// What the settings file held when the window read it.
     pub settings_text: str
@@ -203,7 +206,7 @@ priv fn sampler_worker(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, stop: v
                 keywords = [k.usage() for k in exon.keywords.parse(text).keywords]
                 book = text
             }
-            let copy = Snapshot { vitals: vitals.clone(), keywords: keywords.clone() }
+            let copy = Snapshot { vitals: vitals.clone(), keywords: keywords.clone(), servers: read_servers(files).0 }
             std.sync.Shared.with_mutex(feed) { mut f =>
                 f.latest.clear()
                 f.latest.push(move copy)

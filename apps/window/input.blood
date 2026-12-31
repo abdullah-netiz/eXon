@@ -99,7 +99,7 @@ priv fn focus_pane(mut app: App, shells: view Shells, id: u64, now: u64) needs {
 
 /// Handles tabs, buttons and dividers. True when the terminal should not see the event.
 priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) -> bool
-    needs { ui.WindowHost, std.Log }
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
 {
     let x = app.windows[w].x
     let y = app.windows[w].y
@@ -111,7 +111,7 @@ priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) 
     if app.grabbed is .Some(_) { return false }
     let spot = window_spot(app, w, x, y)
     let _ = app.windows[w].sh.set_cursor(match spot {
-        .Tab(_) | .PopOut(_) | .PutBack => .Pointer
+        .Tab(_) | .PopOut(_) | .PutBack | .Server(_) => .Pointer
         .Divider(d) => if d.axis is .Across { .ResizeEW } else { .ResizeNS }
         .Terminal(_) | .Nothing => .Default
     })
@@ -120,6 +120,7 @@ priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) 
         .Tab(i) => select_tab(mut app, shells, i, now)
         .PopOut(panel) => pop_panel(mut app, shells, panel, now)
         .PutBack => put_back(mut app, shells, w, now)
+        .Server(index) => connect(mut app, shells, app.frame.servers[index].name.clone(), now)
         .Divider(d) => app.dragging = .Some(d)
         .Terminal(id) => {
             if w == 0 && app.frame.current() != .Some(id) { focus_pane(mut app, shells, id, now) }
@@ -135,6 +136,8 @@ pub enum Spot {
     Tab { index: u64 }
     PopOut { panel: exon.settings.Panel }
     PutBack
+    /// By its place in the list.
+    Server { index: u64 }
     Divider { divider: exon.layout.Divider }
     Terminal { id: u64 }
     Nothing
@@ -144,7 +147,11 @@ priv fn window_spot(app: App, w: u64, x: f32, y: f32) -> Spot {
     let look = app.windows[w].look
     match look.shows {
         .Main => app.frame.spot_at(x, y)
-        .Panel(_) => if holds(pop_button(popped_panel_rect(look)), x, y) { .PutBack } else { .Nothing }
+        .Panel(panel) => {
+            let r = popped_panel_rect(look)
+            if holds(pop_button(r), x, y) { return .PutBack }
+            if panel is .Servers && app.frame.server_line(r, x, y) is .Some(index) { .Server { index } } else { .Nothing }
+        }
         .Pane(id) => if holds(pop_button(ui.Rect.new(8.0, 2.0, look.w - 16.0, 20.0)), x, y) {
             .PutBack
         } else if y >= POPPED_BAR { .Terminal { id } } else { .Nothing }
@@ -154,7 +161,10 @@ priv fn window_spot(app: App, w: u64, x: f32, y: f32) -> Spot {
 /// What is under a point of the main window.
 pub fn Frame.spot_at(f: Frame, x: f32, y: f32) -> Spot {
     if f.tab_at(x, y) is .Some(index) { return .Tab { index } }
-    for slot in f.slots() { if holds(pop_button(slot.rect), x, y) { return .PopOut { panel: slot.panel } } }
+    for slot in f.slots() {
+        if holds(pop_button(slot.rect), x, y) { return .PopOut { panel: slot.panel } }
+        if slot.panel is .Servers && f.server_line(slot.rect, x, y) is .Some(index) { return .Server { index } }
+    }
     let placed = f.placement()
     for d in placed.dividers { if d.rect.holds(x, y) { return .Divider { divider: d } } }
     for p in placed.panes { if p.rect.holds(x, y) { return .Terminal { id: p.id } } }
@@ -175,10 +185,12 @@ priv fn target(app: App, w: u64, kind: u32) -> Option<u64> {
     app.frame.current()
 }
 
-priv fn to_terminal(mut app: App, shells: view Shells, w: u64, id: u64, ev: ui.engine.HostEvent, text: str, now: u64) needs { ui.WindowHost } {
+priv fn to_terminal(mut app: App, shells: view Shells, w: u64, id: u64, ev: ui.engine.HostEvent, text: str, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
     let .Some(i) = app.frame.pane_index(id) else { return }
     if !app.frame.panes[i].running && ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ENTER {
-        close_pane(mut app, shells, id, now)
+        if app.frame.panes[i].launch is .Server(_) { reconnect(mut app, shells, id, now) } else { close_pane(mut app, shells, id, now) }
         return
     }
     let r = ui.Rect.new(0.0, 0.0, 0.0, 0.0)

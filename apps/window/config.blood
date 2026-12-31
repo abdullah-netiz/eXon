@@ -60,41 +60,40 @@ priv fn fit_text(mut app: App, w: u64) needs { ui.WindowHost } {
 /// where settings live, so what the palette does can be read, edited and undone there.
 priv fn change_settings(mut app: App, shells: view Shells, c: exon.settings.Change, now: u64) needs { ui.WindowHost, std.sys.Fs } {
     let path = app.home.settings_file.clone()
-    let trouble = ""
-    let text: Option<str> = try {
-        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
-        .Some(std.sys.Fs.with_lock("$path.lock", .Exclusive) { () -> str =>
-            let next = exon.settings.change(read_settings(path)?, c)?
-            std.sys.Fs.write_atomic(path, std.bytes.of_str(next).view_of())?
-            next
-        }?)
-    } catch {
-        std.sys.IoError { kind, .. } => {
-            trouble = std.text.show(kind)
-            .None
-        }
-        toml.EditError.Parse { error } => {
-            trouble = "fix line ${error.line} first: ${error.msg}"
-            .None
-        }
-        toml.EditError.Conflict { path: at, msg } => {
-            trouble = "can't change $at: $msg"
-            .None
-        }
-        std.Malformed { .. } => {
-            trouble = "it is not UTF-8 text"
-            .None
-        }
-        toml.EditError.NotFound { .. } | NotFound { .. } => {
-            trouble = "it could not be changed"
-            .None
-        }
-    }
-    if text is .Some(t) {
-        reload(mut app, shells, t, now)
-    } else {
+    if edit_file(path, .Setting { change: c.clone() }) is .Some(trouble) {
         app.frame.problem = "settings.toml: $trouble"
         mark_main(mut app)
+        return
+    }
+    if read_text(path) is .Some(text) { reload(mut app, shells, text, now) }
+}
+
+/// What to change in a file.
+priv enum Edit {
+    Setting { change: exon.settings.Change }
+    Server { server: exon.servers.Server }
+}
+
+/// Changes one of the person's files under a lock, so that two windows changing it at the same
+/// moment both keep theirs. Answers what went wrong, if anything did; the file is then as it was.
+priv fn edit_file(path: str, edit: Edit) -> Option<str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        std.sys.Fs.with_lock("$path.lock", .Exclusive) { () -> () =>
+            let text = read_settings(path)?
+            let next = match edit {
+                .Setting(change) => exon.settings.change(text, change)?
+                .Server(server) => exon.servers.upsert(text, server)?
+            }
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(next).view_of())?
+        }?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(std.text.show(kind))
+        toml.EditError.Parse { error } => .Some("fix line ${error.line} first: ${error.msg}")
+        toml.EditError.Conflict { path: at, msg } => .Some("can't change $at: $msg")
+        std.Malformed { .. } => .Some("it is not UTF-8 text")
+        toml.EditError.NotFound { .. } | NotFound { .. } => .Some("it could not be changed")
     }
 }
 
