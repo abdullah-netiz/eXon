@@ -14,7 +14,7 @@ for _ in range(5):
     a=time.time(); k.ask("true"); b.append(time.time()-a)
 print(f"     typing a command: {min(t)*1000:.0f} ms popped out, {min(b)*1000:.0f} ms in the main window")
 k.click(232,46); ok("a panel's button opens it in a window",k.until(lambda: len(others())==2,5)); time.sleep(.4)
-s=[x for x in others() if x!=w][0]; ok(f"the window is named after it ({k.name(s)})",k.name(s)=="SYSTEM - EXON"); k.move(s,1400,560)
+s=[x for x in others() if x!=w][0]; k.until(lambda: k.name(s)=="SYSTEM - EXON",2); ok(f"the window is named after it ({k.name(s)})",k.name(s)=="SYSTEM - EXON"); k.move(s,1400,560)
 k.focus(main); k.click(1344,46); k.until(lambda: len(others())==3,5); time.sleep(.4); n=[x for x in others() if x not in (w,s)][0]; k.move(n,1800,560); time.sleep(1.3); k.shot("popped")
 k.click(1400+340-12-6,560+12+9); ok("its button puts it back",k.until(lambda: s not in k.windows()))
 k.focus(n); k.cs("w"); ok("so does Ctrl+Shift+W",k.until(lambda: n not in k.windows()))
