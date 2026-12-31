@@ -26,3 +26,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## In the download
+
+The programs in EXON's releases also hold these, whose licences are in the download's `licenses` folder:
+
+- [wgpu-native](https://github.com/gfx-rs/wgpu-native), used under the MIT License, with the libraries it is made of:
+  [packaging/licenses/wgpu-native.txt](packaging/licenses/wgpu-native.txt).
+- The standard library and packages of [Blood](https://github.com/anomalyco/blood), under the MIT License, with the notices
+  that come with Blood.
