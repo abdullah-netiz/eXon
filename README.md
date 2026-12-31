@@ -1,7 +1,8 @@
 # EXON
 
-**A cyberpunk terminal for Linux.** Real tabs, split panes and a live view of your machine around them, plus an assistant
-that explains errors, your own command words, saved SSH servers, and research tools that stick to what you're allowed to test.
+**A cyberpunk terminal for Linux.** Real tabs, split panes and a live view of your machine around them, plus workspaces for
+your projects, a history you can search, an assistant that explains errors, your own command words, saved SSH servers, and
+research tools that stick to what you're allowed to test.
 
 ![EXON with three terminals in the middle and live panels on both sides](docs/images/main.png)
 
@@ -48,6 +49,14 @@ gear5 example.com
 
 `exon key starter` adds a ready-made set with names from anime. `scouter` reads your machine's power level.
 
+**Find a command again.** Press **Ctrl+Shift+H** and type any word you remember, or the project it was for. Enter puts it at
+your prompt.
+
+![Searching the command history for npm, in the workspace shop](docs/images/history.png)
+
+**Give each project its own tabs.** Search "new workspace" in the palette. Switch with **Ctrl+Shift+S** or a click on a name at
+the top; programs in the others go on, and everything is back after a restart.
+
 **Ask when something goes wrong.** Press **Ctrl+Shift+E** and the assistant explains the last command. It uses the
 [Claude Code](https://claude.com/claude-code) that is on your computer, or another program that you choose.
 
@@ -64,6 +73,8 @@ exon server add web01 me@10.0.0.5
 | Keys | What they do |
 |---|---|
 | **Ctrl+Shift+P** | Command palette |
+| **Ctrl+Shift+H** | Search your command history |
+| **Ctrl+Shift+S** | Switch workspace |
 | **Ctrl+Shift+E** | Explain the last command |
 | Ctrl+Shift+A | Ask the assistant anything |
 | Ctrl+Shift+T / W | New tab / close this pane |
@@ -107,7 +118,9 @@ The limits apply to EXON's modules and to keywords you mark with `--scan`. Comma
 
 - **It stays out of the way.** With the window in view EXON uses about 1% of one processor core, and about 0.2% when covered
   (measured on a 2018 laptop chip, a Ryzen 3 2200U). Memory is about 55 MB.
-- **It keeps your place.** After a restart your tabs, splits and folders are back. What programs printed is never saved.
+- **It keeps your place.** After a restart your workspaces, tabs, splits and folders are back. What programs printed is never saved.
+- **Your history is yours.** Commands are noted in a file that only you can read. One typed after a space is not noted, and those
+  with a password in them are dropped at the next start.
 - **Your secrets stay yours.** Connections are your system's own `ssh`. EXON never stores a password.
 - **The assistant only talks.** It can't read your files or run anything. You see what is sent before it goes, with passwords
   and keys masked, and a command it suggests runs only when you say so.

@@ -3,6 +3,8 @@
 The [README](../README.md) gets you started. This is the rest.
 
 - [Windows and panes](#windows-and-panes)
+- [Workspaces](#workspaces)
+- [Command history](#command-history)
 - [Settings](#settings)
 - [Keywords](#keywords)
 - [The assistant](#the-assistant)
@@ -22,6 +24,47 @@ or log in again. Programs that were running don't come back, and neither does wh
 
 More keys than the README lists: Ctrl+PageUp and Ctrl+PageDown switch tabs, Ctrl+Shift+Up and Ctrl+Shift+Down jump between
 commands, Ctrl+0 brings the normal text size back, and Ctrl+Shift+Q closes EXON.
+
+## Workspaces
+
+A workspace is a project with its own tabs. "New workspace for this folder" in the palette makes one for the Git project you are
+in, or for the folder if it isn't one. **Ctrl+Shift+S** switches, and so does a click on a name in the top bar. `main` holds the
+tabs that belong to no project.
+
+- Programs in a workspace that isn't on screen go on.
+- After a restart the one you were in comes back at once, and each of the others when you open it, with its tabs, splits and
+  folders. Programs are not started again by themselves.
+- "Close it and end its tabs" in the palette ends what runs in it. It stays in the list.
+
+`exon workspace edit` opens `~/.config/exon/workspaces.toml`, where a workspace can also say what to start:
+
+```toml
+[shop]
+folder = "~/work/shop"
+about = "Web shop"
+tabs = [["npm run dev", "git status"], ["exon server connect web01"]]
+```
+
+That is a list for each tab, with a command for each of its panes; `""` is a plain shell. These run when you open a workspace that
+isn't running yet, but never by themselves when EXON starts.
+
+## Command history
+
+**Ctrl+Shift+H** searches the commands you ran. It starts from what you have typed at the prompt.
+
+- Every word counts, in any order, and can stand in the command or in the name of its folder: `npm shop` finds the npm commands
+  you ran in the shop. If nothing matches, small typos are forgiven.
+- What you used in this folder, lately and often comes first. Failed commands are marked and come later.
+- **Tab** narrows it to this folder, this project, or what failed.
+- **Enter** puts the command at your prompt, and you press Enter again to run it. The last line hands your words to the
+  assistant, which looks through the commands for the one you describe. As always, you see what is sent first.
+
+`exon history npm shop` does the same in any terminal, and `exon history forget WORDS` takes commands out again.
+
+EXON notes each command with its folder, time, duration and result in `~/.local/state/exon/history`, which only you can read. This
+works for Bash. Your `~/.bash_history` is searched too, but never changed. A command typed after a space is not noted. Commands
+with a password that EXON recognizes are dropped when it starts next. `record = false` under `[history]` in the settings turns
+noting off.
 
 ## Settings
 
@@ -170,9 +213,9 @@ change your terminal, and quoted in the report so that it can't become a link or
 
 | | |
 |---|---|
-| `~/.config/exon/` | `settings.toml`, `keywords.toml`, `servers.toml` |
+| `~/.config/exon/` | `settings.toml`, `keywords.toml`, `servers.toml`, `workspaces.toml` |
 | `~/.local/share/exon/cases/` | one folder for each case; only you can open it |
-| `~/.local/state/exon/` | your tabs and folders, and which case is open |
+| `~/.local/state/exon/` | your workspaces with their tabs and folders, your command history, and which case is open |
 
 A case folder is complete in itself: copy it, encrypt it or delete it as a whole. EXON does not encrypt it.
 
@@ -194,6 +237,8 @@ tools/install.sh                 # builds, then installs into ~/.local
 | `pkg/assistant` | what is asked, what is masked, and how an answer is read |
 | `pkg/page` | text and tables for the terminal |
 | `pkg/research` | what a case allows, and how each tool's answer is read |
+| `pkg/history` | the commands that were run, and how one is found again |
+| `pkg/workspaces` | the file of workspaces |
 | `pkg/layout` | how split panes share a tab |
 | `pkg/commands` | every action, its key, and the palette's search |
 | `pkg/settings` | the settings file |
