@@ -17,7 +17,7 @@ Your tabs, splits and folders come back too. Programs that were running don't, a
 which is never written to disk. Closing the window closes EXON until you open it or log in again.
 
 **Ctrl+Shift+P opens the command palette**, which finds everything else: type a few letters of an action, theme, panel
-or keyword and press Enter. Themes, colors and text size show while you choose, and Esc goes back. Tab on an action gives
+or keyword and press Enter. Themes, colors, scanlines, glow and text size show while you choose, and Esc goes back. Tab on an action gives
 it another key.
 
 | Keys | Action |
@@ -60,7 +60,7 @@ file explains each setting, and changes apply as soon as you save. The palette w
 comments. A mistake shows in EXON's bottom bar, and everything else in the file still applies; `exon settings check` lists
 all of them.
 
-You can choose the theme, your own accent and background, text size, the startup animation, which panels sit on which
+You can choose the theme, your own accent and background, scanlines and glow, text size, the startup animation, which panels sit on which
 side, and every key.
 
 ## Keywords
