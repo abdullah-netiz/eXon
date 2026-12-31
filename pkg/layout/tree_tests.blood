@@ -1,0 +1,115 @@
+namespace exon.layout
+
+priv const SPACE: Rect = Rect { x: 0.0, y: 0.0, w: 104.0, h: 104.0 }
+
+/// 1 on the left; 2 above 3 on the right.
+priv fn three() -> Tree {
+    let t = Tree.new(1)
+    assert t.split(1, .Across, 2)
+    assert t.split(2, .Down, 3)
+    t
+}
+
+priv fn rect_of(t: Tree, id: u64) -> Rect {
+    for p in t.place(SPACE, 4.0).panes { if p.id == id { return p.rect } }
+    Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
+}
+
+test "splitting halves the pane and focuses the new one" {
+    let t = three()
+    assert t.panes() == [1, 2, 3] && t.focused == 3
+    assert rect_of(t, 1) == Rect { x: 0.0, y: 0.0, w: 50.0, h: 104.0 }
+    assert rect_of(t, 2) == Rect { x: 54.0, y: 0.0, w: 50.0, h: 50.0 }
+    assert rect_of(t, 3) == Rect { x: 54.0, y: 54.0, w: 50.0, h: 50.0 }
+    assert t.place(SPACE, 4.0).dividers.len() == 2
+}
+
+test "splitting refuses unknown, repeated and too many panes" {
+    let t = three()
+    assert !t.split(9, .Across, 4) && !t.split(1, .Across, 2)
+    for id in 4..=MAX_PANES { assert t.split(id - 1, .Down, id) }
+    assert !t.split(1, .Across, 99)
+    assert t.panes().len() == MAX_PANES
+}
+
+test "removing a pane gives its space and focus to its neighbour" {
+    let first = three()
+    first.focus(1)
+    assert first.remove(1)
+    assert first.panes() == [2, 3] && first.focused == 2
+    assert rect_of(first, 2) == Rect { x: 0.0, y: 0.0, w: 104.0, h: 50.0 }
+
+    let last = three()
+    assert last.remove(3)
+    assert last.panes() == [1, 2] && last.focused == 2
+    assert rect_of(last, 2).h == 104.0
+
+    let other = three()
+    assert other.remove(1)
+    assert other.focused == 3
+    assert other.remove(2) && other.panes() == [3]
+    assert !other.remove(3) && !other.remove(7)
+}
+
+test "removing works at every place in a deep tree" {
+    // Closing panes in any order must leave a whole tree with the others in place.
+    for gone in 1..=6u64 {
+        let t = Tree.new(1)
+        assert t.split(1, .Across, 2) && t.split(1, .Down, 3) && t.split(2, .Down, 4)
+        assert t.split(3, .Across, 5) && t.split(4, .Across, 6)
+        let left = [id for id in t.panes() if id != gone]
+        assert t.remove(gone)
+        assert t.panes() == left
+        assert t.contains(t.focused)
+        assert Tree.from_nodes(t.nodes, t.focused) is .Some(_)
+        let area: f32 = 0.0
+        for p in t.place(Rect { x: 0.0, y: 0.0, w: 256.0, h: 256.0 }, 0.0).panes { area += p.rect.w * p.rect.h }
+        assert area == 65_536.0
+    }
+}
+
+test "focus moves to the neighbour on that side" {
+    let t = three()
+    assert t.neighbour(.Up) == .Some(2) && t.neighbour(.Left) == .Some(1)
+    assert t.neighbour(.Right) is .None && t.neighbour(.Down) is .None
+    t.focus(1)
+    assert t.neighbour(.Right) == .Some(2)
+    assert t.neighbour(.Left) is .None
+}
+
+test "zoom shows one pane and ends when another is focused" {
+    let t = three()
+    t.toggle_zoom()
+    assert t.zoomed && t.place(SPACE, 4.0).panes == [Placed { id: 3, rect: SPACE }]
+    assert t.neighbour(.Left) is .None
+    t.focus(3)
+    assert t.zoomed
+    t.focus(1)
+    assert !t.zoomed
+    let one = Tree.new(1)
+    one.toggle_zoom()
+    assert !one.zoomed
+}
+
+test "a divider follows the pointer but leaves both sides room" {
+    let t = three()
+    let d = t.place(SPACE, 4.0).dividers[0]
+    assert t.drag(d, 26.0, 0.0)
+    assert rect_of(t, 1).w == 25.0
+    assert t.drag(d, -500.0, 0.0) && rect_of(t, 1).w == 10.0
+    assert t.drag(d, std.f32.NAN, 0.0) && rect_of(t, 1).w == 50.0
+    let one = Tree.new(1)
+    assert !one.drag(d, 1.0, 1.0)
+}
+
+test "only a whole saved tree is accepted" {
+    let t = three()
+    assert Tree.from_nodes(t.nodes, 2) == .Some(Tree { focused: 2, ..three() })
+    assert (Tree.from_nodes(t.nodes, 99) ?? Tree.new(0)).focused == 1
+    let split = Node.Split { axis: .Down, share: 0.5 }
+    assert Tree.from_nodes([], 1) is .None
+    assert Tree.from_nodes([split, .Pane { id: 1 }], 1) is .None
+    assert Tree.from_nodes([.Pane { id: 1 }, .Pane { id: 2 }], 1) is .None
+    assert Tree.from_nodes([split, .Pane { id: 1 }, .Pane { id: 1 }], 1) is .None
+    assert Tree.from_nodes([.Split { axis: .Down, share: std.f32.NAN }, .Pane { id: 1 }, .Pane { id: 2 }], 1) is .None
+}
