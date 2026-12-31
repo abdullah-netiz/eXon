@@ -1,0 +1,178 @@
+# The EXON guide
+
+The [README](../README.md) gets you started. This is the rest.
+
+- [Windows and panes](#windows-and-panes)
+- [Settings](#settings)
+- [Keywords](#keywords)
+- [Servers](#servers)
+- [Research](#research)
+- [Where things are kept](#where-things-are-kept)
+- [Building by hand](#building-by-hand)
+- [The code](#the-code)
+
+## Windows and panes
+
+Drag the gap between two panes to resize them. The small square on each side panel pops it out into a window of its own, and
+closing that window puts it back. GNOME draws no title bar on these windows: move them with Super+drag.
+
+With `exon autostart on`, EXON opens at login and comes back after a crash. Closing the window closes EXON until you open it
+or log in again. Programs that were running don't come back, and neither does what they printed.
+
+More keys than the README lists: Ctrl+PageUp and Ctrl+PageDown switch tabs, Ctrl+Shift+Up and Ctrl+Shift+Down jump between
+commands, Ctrl+0 brings the normal text size back, and Ctrl+Shift+Q closes EXON.
+
+## Settings
+
+`exon settings` opens `~/.config/exon/settings.toml` in your editor, and so does "Edit the settings file" in the palette. The
+file explains each setting. Changes apply as soon as you save. The palette writes to the same file and keeps your comments.
+
+You can choose the theme, your own accent and background, scanlines and glow, the text size, the startup animation, which
+panels sit on which side, and every key. A mistake shows in EXON's bottom bar while the rest of the file still applies;
+`exon settings check` lists all of them.
+
+## Keywords
+
+A keyword is your own word for one or more commands. Make one while you work, and it exists at once in every open pane:
+
+```sh
+exon key add gear5 'ping -c 3 {host}' 'curl -sSI {host}'
+```
+
+| In a command | Means |
+|---|---|
+| `{host}` | a word you type after the keyword |
+| `{lines=50}` | the same, with a default |
+| `{message...}` | the rest of the line |
+
+`--confirm` asks before running, `--keep-going` carries on after a step fails, and `--scan host` says that `{host}` is a target:
+the keyword then only runs on what your open case allows, and each run is written down there.
+
+What you type after a keyword is passed on as a plain value and never run as code. A keyword can't take the place of an
+installed program. `exon key` lists yours, and `exon key edit` opens the file.
+
+## Servers
+
+```sh
+exon server add web01 me@10.0.0.5:2222 --key ~/.ssh/work --about "Shop front end"
+```
+
+"Save a new server" in the palette does the same. `--through NAME` goes by way of another server.
+
+The panel shows which servers answer. About once a minute, and only while you can see the panel, EXON opens a connection to
+the SSH port and closes it; the server's log may show that. `--no-check` turns it off for a server. Hosts in `~/.ssh/config` are
+listed too, but never checked or changed.
+
+Your system's own `ssh` asks for passwords and checks host keys. When a connection drops, its pane stays and Enter connects
+again. After a restart, a server's tab waits for Enter.
+
+## Research
+
+### Cases
+
+A case is one piece of work that somebody allowed. `exon case new` asks for what it needs, or takes it all at once:
+
+```sh
+exon case new shop --allow '*.shop.example' --exclude pay.shop.example --until 2027-02-15 \
+    --permission "Statement of work, signed by J. Doe on 12 January"
+```
+
+| You write | It covers |
+|---|---|
+| `shop.example` | that name only |
+| `*.shop.example` | every name below it, but not `shop.example` itself |
+| `10.0.0.5`, `10.0.0.0/24` | an address or a range, at most a /16 at a time |
+
+- **Excluded always wins.** A name is also refused when it leads to an excluded address, and an address when an excluded name lives there.
+- **A name that isn't listed** is allowed only if all its addresses are.
+- **An excluded `*.name`** covers names only. EXON can't list every name below a domain, so exclude their addresses too if you plan to scan ranges.
+- **Redirects** are followed only while they stay inside the case, and never from a website to this computer.
+- **This computer** itself is always allowed.
+- **A case that is over,** or whose file has a mistake, allows nothing.
+
+`exon case check NAME` says whether something is allowed, without touching it.
+
+### Modules
+
+Each module runs a well-known tool (`dig`, `curl`, `nmap`, `tcpdump`, `sha256sum`, `journalctl`) and explains its answer. `exon help dns`
+lists their options. `exon dns` asks your own DNS server and not the target, so it works without a case, and so do `hash` and `logs`.
+
+**Packets.** `exon packets` captures only packets to and from the target, for 30 seconds unless you say otherwise. It asks for
+your password every time, because only that one capture runs with more rights. EXON itself never does. To capture without a
+password, or without `sudo` at all, install Wireshark's command line tools and join its group, then log out and in once:
+
+```sh
+sudo dnf install wireshark-cli          # Ubuntu: sudo apt install wireshark-common
+sudo usermod -aG wireshark $USER
+```
+
+From then on, any program you run may capture packets too. `exon packets --read FILE` explains a capture you already have.
+
+**Files.** Remember a folder now, and see later what changed:
+
+```sh
+exon hash /etc --save before.txt
+exon hash /etc --known before.txt
+```
+
+**Limits to know about.** Remarks are hints and not proof: "no SPF record" is a fact, but "Redis is within reach" only says that a port
+is open. `exon ports` looks at the 1000 most common TCP ports unless you name others. A program that EXON doesn't start itself,
+such as an `nmap` you type, is never checked.
+
+### Results, findings and the report
+
+```sh
+exon case runs                   # everything that was run or refused
+exon case search nginx           # find text in all results
+exon finding add --from 12.1     # keep remark 1 of run 12
+exon finding                     # list them, the worst first
+exon report                      # write report.md
+```
+
+Cookie values are hidden on screen and never saved. Text from servers and logs is cleaned before it is shown, so it can't
+change your terminal, and quoted in the report so that it can't become a link or a picture there.
+
+## Where things are kept
+
+| | |
+|---|---|
+| `~/.config/exon/` | `settings.toml`, `keywords.toml`, `servers.toml` |
+| `~/.local/share/exon/cases/` | one folder for each case; only you can open it |
+| `~/.local/state/exon/` | your tabs and folders, and which case is open |
+
+A case folder is complete in itself: copy it, encrypt it or delete it as a whole. EXON does not encrypt it.
+
+## Building by hand
+
+`./setup.sh` does all of this. On another system you need Blood 0.0.25, Clang 19 or newer, a Vulkan driver, `wgpu-native` v29 in
+`/usr/local`, and the development packages for Wayland, XCB with RandR, xkbcommon, FreeType, HarfBuzz and Fontconfig. Then:
+
+```sh
+tools/install.sh                 # builds, then installs into ~/.local
+```
+
+## The code
+
+| Folder | Holds |
+|---|---|
+| `apps/cli` | `exon`, the command line: keywords, servers, cases and the research modules |
+| `apps/window` | `exon-window`, the terminal window |
+| `pkg/research` | what a case allows, and how each tool's answer is read |
+| `pkg/layout` | how split panes share a tab |
+| `pkg/commands` | every action, its key, and the palette's search |
+| `pkg/settings` | the settings file |
+| `pkg/servers` | saved servers and the `ssh` command for each |
+| `pkg/reach` | name lookup, and whether a server answers |
+| `pkg/keywords` | keyword rules and file format |
+| `pkg/telemetry` | parsers for `/proc` |
+| `pkg/theme` | palettes and contrast checks |
+| `pkg/boot` | the startup animation |
+| `packaging` | app entry, icon and login service |
+| `tools` | the installer and the live tests |
+
+Packages under `pkg/` never open a window or touch the system, so each is tested on its own. The exception is `pkg/reach`, which
+uses the network. A new research module is a function that turns a tool's output into an `Outcome` in `pkg/research`, and a few
+lines in `apps/cli/research.blood` that run the tool; asking the case, writing the run down, saving and showing come with it.
+
+The live tests run on a private desktop and in a private network, so nothing appears on your screen or leaves your computer.
+They need mutter, Xwayland, ImageMagick, OpenSSH's server, Python with PyGObject and, for the scans, nmap.
