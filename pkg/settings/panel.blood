@@ -2,12 +2,12 @@ namespace exon.settings
 
 /// The parts of the live interface, each of which can sit in either dock or in its own window.
 @derive(Copy, Eq, Show)
-pub enum Panel { System, Processor, Memory, Disk, Processes, Network, Keywords }
+pub enum Panel { System, Processor, Memory, Disk, Processes, Network, Servers, Keywords }
 
 /// Name in the settings file, and heading.
-priv const PANELS: [(Panel, str, str); 7] = [
+priv const PANELS: [(Panel, str, str); 8] = [
     (.System, "system", "SYSTEM"), (.Processor, "cpu", "CPU"), (.Memory, "memory", "MEMORY"), (.Disk, "disk", "DISK")
-    (.Processes, "processes", "PROCESSES"), (.Network, "network", "NETWORK"), (.Keywords, "keywords", "KEYWORDS")
+    (.Processes, "processes", "PROCESSES"), (.Network, "network", "NETWORK"), (.Servers, "servers", "SERVERS"), (.Keywords, "keywords", "KEYWORDS")
 ]
 
 pub fn panels() -> Vec<Panel> { [entry.0 for entry in PANELS] }
@@ -34,7 +34,7 @@ pub struct Docks {
     pub right: Vec<Panel>
 }
 
-pub fn Docks.usual() -> Docks { Docks { left: [.System, .Processor, .Memory, .Disk, .Processes], right: [.Network, .Keywords] } }
+pub fn Docks.usual() -> Docks { Docks { left: [.System, .Processor, .Memory, .Disk, .Processes], right: [.Network, .Servers, .Keywords] } }
 
 pub fn Docks.shows(d: Docks, p: Panel) -> bool { d.left.contains(p) || d.right.contains(p) }
 

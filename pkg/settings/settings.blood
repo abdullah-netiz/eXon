@@ -229,9 +229,9 @@ scrollback = 10000          # lines kept in each new terminal
 
 [panels]
 show = true                 # open when EXON starts
-# Any of: system, cpu, memory, disk, processes, network, keywords. Leave one out to hide it.
+# Any of: system, cpu, memory, disk, processes, network, servers, keywords. Leave one out to hide it.
 left = ["system", "cpu", "memory", "disk", "processes"]
-right = ["network", "keywords"]
+right = ["network", "servers", "keywords"]
 
 [keys]
 # Remove the # to change a key. An empty "" means no key.
