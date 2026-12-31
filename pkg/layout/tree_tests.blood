@@ -68,6 +68,15 @@ test "removing works at every place in a deep tree" {
     }
 }
 
+test "a pane can take over another's place" {
+    let t = three()
+    t.replace(3, 9)
+    assert t.panes() == [1, 2, 9] && t.focused == 9 && rect_of(t, 9) == rect_of(three(), 3)
+    t.replace(1, 2)
+    t.replace(7, 8)
+    assert t.panes() == [1, 2, 9]
+}
+
 test "focus moves to the neighbour on that side" {
     let t = three()
     assert t.neighbour(.Up) == .Some(2) && t.neighbour(.Left) == .Some(1)

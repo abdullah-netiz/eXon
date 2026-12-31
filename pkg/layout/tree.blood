@@ -141,6 +141,14 @@ pub fn Tree.remove(mut t: Tree, id: u64) -> bool {
     true
 }
 
+/// Gives a pane's place to a new pane.
+pub fn Tree.replace(mut t: Tree, id: u64, with: u64) {
+    if t.contains(with) { return }
+    let .Some(i) = t.index_of(id) else { return }
+    t.nodes[i] = .Pane { id: with }
+    if t.focused == id { t.focused = with }
+}
+
 /// The split that directly holds node `i`.
 priv fn Tree.parent_of(t: Tree, i: u64) -> Option<u64> {
     let at = i
