@@ -10,7 +10,7 @@ priv const PALETTE_FOOT: f32 = 28.0
 
 /// A value that Left and Right adjust.
 @derive(Copy, Eq, Show)
-pub enum Dial { Scanlines, Glow, Sound, Strength, Brightness, Blend, TextSize }
+pub enum Dial { Scanlines, Glow, Sound, NoticeSound, Strength, Brightness, Blend, TextSize }
 
 @derive(Eq, Show)
 pub enum Choice {
@@ -79,7 +79,7 @@ priv fn choices_for(f: Frame, s: exon.settings.Settings) -> Vec<Choice> {
     for server in f.servers { out.push(.Connect { name: server.name.clone() }) }
     for phrase in research_phrases(f.research) { out.push(.Say { phrase: phrase.clone() }) }
     for name in exon.theme.builtin_names() { out.push(.Theme { name: name.clone() }) }
-    for dial in [Dial.Scanlines, Dial.Glow, Dial.Sound, Dial.Strength, Dial.Brightness, Dial.Blend, Dial.TextSize] { out.push(.Turn { dial }) }
+    for dial in [Dial.Scanlines, Dial.Glow, Dial.Sound, Dial.NoticeSound, Dial.Strength, Dial.Brightness, Dial.Blend, Dial.TextSize] { out.push(.Turn { dial }) }
     for usage in f.keywords { out.push(.Keyword { usage: usage.clone() }) }
     for panel in exon.settings.panels() {
         if f.popped.contains(panel) {
@@ -120,6 +120,7 @@ pub fn choice_title(c: Choice) -> str {
             .Scanlines => "Scanlines"
             .Glow => "Glow"
             .Sound => "Startup sound"
+            .NoticeSound => "Notice sound"
             .Strength => "Color strength"
             .Brightness => "Color brightness"
             .Blend => "Color blend of terminal text"
@@ -175,6 +176,7 @@ pub fn Commands.turn(mut c: Commands, up: bool) {
         .Scanlines => c.draft.effects.scanlines = next
         .Glow => c.draft.effects.glow = next
         .Sound => c.draft.effects.sound = next
+        .NoticeSound => c.draft.effects.notice_sound = next
         .Strength => c.draft.colors.tuning.saturation = next
         .Brightness => c.draft.colors.tuning.lightness = next
         .Blend => c.draft.colors.tuning.unify = next
@@ -184,7 +186,7 @@ pub fn Commands.turn(mut c: Commands, up: bool) {
 
 priv fn dial_range(d: Dial) -> (f32, f32, f32) {
     match d {
-        .Scanlines | .Glow | .Sound => (0.0, 1.0, 0.05)
+        .Scanlines | .Glow | .Sound | .NoticeSound => (0.0, 1.0, 0.05)
         .Strength => (0.0, 2.0, 0.05)
         .Brightness => (-0.5, 0.5, 0.02)
         .Blend => (0.0, 1.0, 0.05)
@@ -197,6 +199,7 @@ priv fn dial_value(d: Dial, s: exon.settings.Settings) -> f32 {
         .Scanlines => s.effects.scanlines
         .Glow => s.effects.glow
         .Sound => s.effects.sound
+        .NoticeSound => s.effects.notice_sound
         .Strength => s.colors.tuning.saturation
         .Brightness => s.colors.tuning.lightness
         .Blend => s.colors.tuning.unify
@@ -209,7 +212,7 @@ priv fn dial_text(d: Dial, s: exon.settings.Settings) -> str {
     match d {
         .TextSize => exon.settings.number(v)
         .Brightness => "${if v > 0.004 { "+" } else { "" }}${exon.settings.number(v * 100.0)}%"
-        .Scanlines | .Glow | .Sound | .Strength | .Blend => if v > 0.0 { percent(v) } else { "off" }
+        .Scanlines | .Glow | .Sound | .NoticeSound | .Strength | .Blend => if v > 0.0 { percent(v) } else { "off" }
     }
 }
 

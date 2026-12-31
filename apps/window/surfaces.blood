@@ -15,6 +15,8 @@ priv struct Surface {
     look: Look
     x: f32 = 0.0
     y: f32 = 0.0
+    /// When the pointer last moved here.
+    moved_ns: u64 = 0
     tracker: ui.terminal.InputTracker
     dirty: bool = true
     presented_ns: u64 = 0

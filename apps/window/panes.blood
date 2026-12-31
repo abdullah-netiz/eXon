@@ -208,6 +208,7 @@ priv fn apply_shell_events(mut app: App, shells: view Shells, now: u64) needs { 
                 let actions: Vec<ui.terminal.PaneAction> = []
                 app.frame.panes[i].state.feed_deferred(bytes.view_of(), now, mut actions)
                 dispatch(mut app, shells, shell_id, move actions, now, false)
+                follow_command(mut app, i, now)
             }
             .Password { shell_id, enabled } => if app.frame.pane_index(shell_id) is .Some(i) { app.frame.panes[i].state.set_password_input(enabled) }
             .Exited { shell_id, exit_status, .. } => {
@@ -217,6 +218,7 @@ priv fn apply_shell_events(mut app: App, shells: view Shells, now: u64) needs { 
                     close_pane(mut app, shells, shell_id, now)
                 } else {
                     say_in(mut app, i, ending(app.frame.panes[i].launch, exit_status), now)
+                    if !in_view(app, shell_id) { hear(mut app, .Stopped { pane: shell_id, how: how_it_ended(app.frame.panes[i].launch, exit_status) }) }
                 }
             }
             .StreamClosed { shell_id } => if app.frame.pane_index(shell_id) is .Some(i) { app.frame.panes[i].state.set_password_input(false) }
@@ -224,15 +226,20 @@ priv fn apply_shell_events(mut app: App, shells: view Shells, now: u64) needs { 
     }
 }
 
-/// The line under a pane whose program ended in trouble.
-pub fn ending(launch: Launch, status: pty.ExitStatus) -> str {
-    let how = match status {
+pub fn how_it_ended(launch: Launch, status: pty.ExitStatus) -> str {
+    if launch is .Server(_) { return "the connection ended" }
+    match status {
         .Exited(code) => "ended with status $code"
         .Signaled(n) => "was stopped by signal $n"
         .Unknown => "ended"
     }
+}
+
+/// The line under a pane whose program ended in trouble.
+pub fn ending(launch: Launch, status: pty.ExitStatus) -> str {
+    let how = how_it_ended(launch, status)
     match launch {
-        .Server(name) => "\r\n[$name: the connection ended - Enter connects again, Ctrl+Shift+W closes]\r\n"
+        .Server(name) => "\r\n[$name: $how - Enter connects again, Ctrl+Shift+W closes]\r\n"
         .Shell => "\r\n[the shell $how - Enter closes]\r\n"
         .Program(_) => "\r\n[it $how - Enter closes]\r\n"
     }
@@ -282,8 +289,10 @@ priv fn dispatch(mut app: App, shells: view Shells, id: u64, move actions: Vec<u
                 app.windows[w].dirty = true
                 app.remember = true
             }
-            // Links, bells and desktop notifications arrive with the features that show them.
-            .OpenLink(_) | .Bell | .OscExt(_) | .TmuxControl(_) => {}
+            .OpenLink(target) => if from_user { hear(mut app, .Clicked { pane: id, target }) }
+            .Bell => hear(mut app, .Bell { pane: id })
+            .OscExt(ext) => hear_said(mut app, id, ext)
+            .TmuxControl(_) => {}
         }
     }
 }

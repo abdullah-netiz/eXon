@@ -1,0 +1,131 @@
+/// Opens the links and file names that are clicked in a terminal: Ctrl+click, or Ctrl+Shift+click in a
+/// program that uses the mouse itself. `exon.links` decides what may be opened, and how.
+namespace exon.window
+
+priv const HEAD_BYTES: u64 = 8_192
+
+/// `$2` names what EXON set for itself and other programs should not inherit.
+priv const OPEN: str = r##"command -v xdg-open >/dev/null 2>&1 || { echo missing; exit; }
+for v in $2; do unset "$v"; done
+xdg-open "$1" </dev/null >/dev/null 2>&1 &"##
+
+/// What the pointer is on in one of these panes, and what a click on it does.
+pub fn Frame.link_hint(f: Frame) -> str {
+    for p in f.placement().panes {
+        let .Some(i) = f.pane_index(p.id) else { continue }
+        let .Some(h) = f.panes[i].state.hover else { continue }
+        let keys = if f.panes[i].state.term.modes().mouse_tracking is .None { "Ctrl+click" } else { "Ctrl+Shift+click" }
+        return "$keys opens ${if h.target is .Url(u) { exon.page.clean(u) } else if h.target is .File { path, .. } { short_cwd(exon.page.clean(path), f.home) } else { "it" }}"
+    }
+    ""
+}
+
+/// A click that EXON itself has to take: on the name of a file, which the terminal doesn't know as a
+/// link, or on any link in a program that wants the mouse.
+priv fn clicked_link(app: App, i: u64, ev: ui.engine.HostEvent, held: u32, x: f32, y: f32) -> Option<ui.terminal.LinkTarget> needs { std.sys.Fs } {
+    if ev.kind != ui.engine.EV_DOWN { return .None }
+    let mods = ui.terminal.mods_from_host_for(ev.mods | held, .Other)
+    let taken = !(app.frame.panes[i].state.term.modes().mouse_tracking is .None)
+    if !mods.ctrl || taken && !mods.shift { return .None }
+    if taken && app.frame.panes[i].state.hover is .Some(h) { return .Some(h.target.clone()) }
+    if file_at(app, i, x, y) is .Some(h) { .Some(h.target.clone()) } else { .None }
+}
+
+/// The name of a file or folder at a point of a pane, if there is one of that name. It asks the
+/// disk, so it is only for when Ctrl is held: a network drive may take its time.
+priv fn file_at(app: App, i: u64, x: f32, y: f32) -> Option<ui.terminal.HoverLink> needs { std.sys.Fs } {
+    let p = app.frame.panes[i]
+    if p.launch is .Server(_) { return .None }
+    let (col, row) = p.state.metrics.hit_cell(x, y, p.state.term.size())
+    let line = p.state.term.row_text(row)
+    let widths: Vec<u64> = [exon.page.width(std.text.from_scalar(c)) for c in line.chars()]
+    for word in exon.links.words_at(line, widths, col) {
+        if word.text == "." || word.text == ".." || word.text == "/" { continue }
+        let path = if word.text.starts_with("/") { word.text.clone() } else if word.text.starts_with("~/") { "${app.home.dir}${word.text[1..word.text.len()]}" } else if p.cwd.is_empty() { continue } else { std.path.join(p.cwd, word.text) }
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        return .Some(ui.terminal.HoverLink { row, start_col: word.from, end_col: word.to, target: .File { path: std.path.normalize(path), line: .None, col: .None } })
+    }
+    .None
+}
+
+/// While Ctrl is held, the name of a file under the pointer lights up like a link.
+priv fn point_at_file(mut app: App, i: u64, ev: ui.engine.HostEvent, held: u32, x: f32, y: f32) needs { std.sys.Fs } {
+    if ev.kind != ui.engine.EV_MOVE || !ui.terminal.mods_from_host_for(ev.mods | held, .Other).ctrl || app.frame.panes[i].state.hover is .Some(_) { return }
+    if file_at(app, i, x, y) is .Some(h) {
+        app.frame.panes[i].state.hover = .Some(h.clone())
+        app.frame.panes[i].state.dirty = true
+    }
+}
+
+priv fn open_link(mut app: App, shells: view Shells, pane: u64, target: ui.terminal.LinkTarget, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+{
+    let .Some(i) = app.frame.pane_index(pane) else { return }
+    let server: Option<str> = if app.frame.panes[i].launch is .Server(name) { .Some(name.clone()) } else { .None }
+    let path = ""
+    let spot = ""
+    match target {
+        .Url(url) => {
+            if !std.text.ascii_lower_str(url).starts_with("file:") {
+                hand_over(mut app, url, now)
+                return
+            }
+            let (host, local) = split_file_url(url)
+            path = local
+            if server is .None && !host.is_empty() && host != "localhost" && host != (read_text("/proc/sys/kernel/hostname") ?? "").trim() { server = .Some(host) }
+        }
+        .File { path: found, line, col } => {
+            path = found.clone()
+            if line is .Some(l) { spot = if col is .Some(c) { ":$l:$c" } else { ":$l" } }
+        }
+    }
+    if path.starts_with("~/") { path = "${app.home.dir}${path[1..path.len()]}" }
+    if !path.starts_with("/") {
+        say_notice(mut app, "Can't open that link", "EXON doesn't know the folder it belongs to", now)
+        return
+    }
+    match exon.links.open_file(path, if server is .None { what_is(path) } else { .Missing }, server) {
+        .Desktop(file) => hand_over(mut app, file, now)
+        .Folder(folder) => { let _ = new_tab(mut app, shells, folder, now) }
+        .Editor(file) => open_editor_tab(mut app, shells, std.path.parent(file) ?? "", ["edit", "$file$spot"], now)
+        .Refuse(why) => say_notice(mut app, "Can't open that link", why.replace("${app.home.dir}/", "~/"), now)
+    }
+}
+
+/// The computer and the path in `file://computer/path`.
+pub fn split_file_url(url: str) -> (str, str) {
+    let rest = url[5..url.len()].clone()
+    let host = ""
+    if rest.starts_with("//") {
+        let after = rest[2..rest.len()].clone()
+        let slash = after.find("/") catch { NotFound { .. } => after.len() }
+        let name = after[0..slash].clone()
+        host = std.text.ascii_lower_str(name)
+        rest = after[slash..after.len()].clone()
+    }
+    (host, decode_cwd(rest) ?? "")
+}
+
+/// Gives a web address, a mail address or a picture to the program that the desktop uses for it.
+priv fn hand_over(mut app: App, target: str, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    let private: Vec<str> = [name.clone() for name in INHERITED]
+    for name in app.home.private { private.push(name.clone()) }
+    if (script(OPEN, [target.clone(), std.text.join(private, " ")]) ?? "").trim() == "missing" { say_notice(mut app, "Can't open that link", "it takes the program xdg-open, which isn't installed", now) }
+}
+
+priv fn what_is(path: str) -> exon.links.What needs { std.sys.Fs } {
+    try {
+        match std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind {
+            .Dir => .Folder
+            .File => {
+                let fd = std.sys.Fs.open(path, .Read)?
+                let head = std.bytes.Bytes.new()
+                let got: Result<u64, std.sys.IoError> = try { .Ok(std.sys.Fs.read_at(fd, 0, HEAD_BYTES, mut head)?) } catch { e => .Err(e) }
+                std.sys.Fs.close(move fd)?
+                got?
+                if exon.links.looks_like_text(head.view_of()) { .Text } else { .Binary }
+            }
+            _ => .Special
+        }
+    } catch { std.sys.IoError { kind, .. } => if kind is .NotFound | .NotDir { .Missing } else { .Locked } }
+}

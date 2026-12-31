@@ -43,6 +43,14 @@ priv struct App {
     pending: Vec<Pending>
     /// What the open search looks through; empty while it is closed.
     book: exon.history.Book
+    /// What the terminals said since the last round, and what became of it.
+    heard: Vec<Heard>
+    board: exon.notices.Board
+    desktop: Desktop = Desktop {}
+    /// When a notice was last heard.
+    cue_ns: u64 = 0
+    /// Notifications that come in parts, by pane.
+    parts: Map<u64, (str, str)>
     keeper: Option<Keeper> = .None
     /// The arrangement may differ from what `keeper` last wrote.
     remember: bool = false
@@ -189,7 +197,8 @@ priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.Windo
     if o.theme is .Some(name) { settings.colors = exon.theme.Colors { theme: name.clone(), tuning: settings.colors.tuning } }
     let palette = settings.colors.palette()
     let mode: ui.SurfaceMode = if offscreen { .Headless { scale: .Retina2x } } else { .Standard { min_w_pt: 480.0, min_h_pt: 300.0 } }
-    let main = open_surface(MAIN, Look { shows: .Main, w: o.width, h: o.height, focused: true }, "EXON", mode)
+    // The desktop says when it gives EXON the keyboard, which at login may be never.
+    let main = open_surface(MAIN, Look { shows: .Main, w: o.width, h: o.height, focused: offscreen }, "EXON", mode)
     let now = std.sys.Clock.now()
     let boot = exon.boot.Boot.start(o.boot ?? settings.startup, now, now)
     App {
@@ -198,11 +207,11 @@ priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.Windo
         worn: settings.colors.clone(), font_pt: settings.font_size, settings_text: text.clone(), theme_for_now: o.theme.clone()
         color_icons: main.sh.has_cap(ui.CAP_ICONS)
         frame: Frame {
-            w: o.width, h: o.height, focused: true, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0, workspace: exon.workspaces.MAIN.clone(), shelves: [], workspaces: []
+            w: o.width, h: o.height, focused: offscreen, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0, workspace: exon.workspaces.MAIN.clone(), shelves: [], workspaces: []
             home: home.dir.clone(), keywords: [], servers: [], seen: [], research: CaseView.none(), panels: settings.show_panels, popped: [], boot: boot.frame(now)
-            problem: problem_line(problems), hint: palette_hint(settings.keys), commands: .None, settings
+            problem: problem_line(problems), hint: palette_hint(settings.keys), commands: .None, settings, cards: [], unseen: [], rings: []
         }
-        windows: [main], home, boot, offscreen, asking: [], pending: [], book: exon.history.Book.new([], [])
+        windows: [main], home, boot, offscreen, asking: [], pending: [], heard: [], board: exon.notices.Board.new(), parts: Map.new(), book: exon.history.Book.new([], [])
     }
 }
 
@@ -226,6 +235,8 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
         share_checks(mut app, checks)
         update_clock(mut app)
         update_boot(mut app, now)
+        take_heard(mut app, shells, now)
+        update_notices(mut app, now)
         tick_panes(mut app, shells, now)
         // The last shell may just have ended; waiting for another event would keep the window up.
         if app.quitting { break }
@@ -263,6 +274,7 @@ priv fn run(mut app: App, o: Options, shells: view Shells, feed: view std.sync.S
     }
     remember(mut app, std.sys.Clock.now(), true)
     for q in app.asking { forget(q) }
+    if app.desktop.sender is .Some(pid) { withdraw(pid) }
     0
 }
 
@@ -365,6 +377,8 @@ priv fn wait_ms(app: App, now: u64) -> u64 {
         let since = now - std.num.min(app.windows[w].presented_ns, now)
         if changed { wait = std.num.min(wait, if since >= FRAME_NS { 0 } else { (FRAME_NS - since + MS - 1) / MS }) }
     }
+    if !app.heard.is_empty() { return 0 }
+    if notices_due(app, now) is .Some(at) { wait = std.num.min(wait, if at > now { (at - now + MS - 1) / MS } else { 0 }) }
     for p in app.frame.panes {
         if p.state.next_tick_deadline_ns(now) is .Some(at) { wait = std.num.min(wait, if at > now { (at - now + MS - 1) / MS } else { 0 }) }
     }

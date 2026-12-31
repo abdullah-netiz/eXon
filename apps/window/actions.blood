@@ -40,7 +40,7 @@ pub fn key_from(code: i32) -> Option<exon.commands.Key> {
 /// Does what an action says, for the window it was asked in. False when it doesn't apply there, so
 /// that the key can go to the program instead.
 priv fn perform(mut app: App, shells: view Shells, w: u64, action: exon.commands.Action, now: u64) -> bool
-    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
 {
     let pane: Option<u64> = match app.windows[w].look.shows {
         .Main => app.frame.current()
@@ -98,6 +98,12 @@ priv fn perform(mut app: App, shells: view Shells, w: u64, action: exon.commands
                 app.frame.commands = .Some(c)
             }
         }
+        .Notice => {
+            let last: Option<u64> = if app.frame.unseen.is_empty() { app.board.newest_pane() } else { .Some(app.frame.unseen[app.frame.unseen.len() - 1]) }
+            let .Some(at) = last else { return true }
+            app.board.visited(at, now)
+            go_to_pane(mut app, shells, at, now)
+        }
         .Workspaces => {
             open_commands(mut app)
             if app.frame.commands is .Some(open) {
@@ -154,14 +160,25 @@ priv fn resize_text(mut app: App, shells: view Shells, size: f32, now: u64) need
 
 /// Opens `exon settings edit` or `exon key edit` in a tab, which closes when the editor does.
 priv fn edit_in_tab(mut app: App, shells: view Shells, what: str, now: u64)
-    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    open_editor_tab(mut app, shells, "", [what.clone(), "edit"], now)
+}
+
+/// Runs `exon` with these words in a new tab, where it starts the person's editor. Their shell goes
+/// first, because a `.bashrc` may name the editor, and the desktop that started EXON never read it.
+priv fn open_editor_tab(mut app: App, shells: view Shells, folder: str, words: Vec<str>, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
 {
     // `exon` is installed next to this program.
-    let here = std.path.parent(std.sys.Process.self_path() ?? "") ?? ""
-    let beside = std.path.join(here, "exon")
+    let beside = std.path.join(app.home.programs, "exon")
     let program = if std.sys.Fs.exists(beside) ?? false { beside } else { "exon" }
+    let shell = std.sys.Env.var_non_empty("SHELL") ?? "/bin/bash"
+    let args: Vec<str> = if shell.ends_with("/bash") || shell.ends_with("/zsh") { [shell, "-ic", "exec \"$$0\" \"$$@\""] } else { [] }
+    args.push(program)
+    for w in words { args.push(w.clone()) }
     let id = app.next_id
-    if !start_pane(mut app, shells, id, "", inside(app.frame.workspace()), .Program { args: [program, what.clone(), "edit"] }) { return }
+    if !start_pane(mut app, shells, id, folder, inside(app.frame.workspace()), .Program { args }) { return }
     add_tab(mut app, exon.layout.Tree.new(id))
     sync_layout(mut app, shells, now)
 }
@@ -218,6 +235,7 @@ priv fn commands_input(mut app: App, shells: view Shells, ev: ui.engine.HostEven
                     hush(mut app)
                     app.playing = play_startup(app.home, now, c.draft.effects.sound)
                 }
+                if c.chosen() == .Some(.Turn { dial: .NoticeSound }) { play_cue(app.home, .Done, now, c.draft.effects.notice_sound) }
                 moved = false
             }
             ui.engine.HOST_KEY_UP => c.picker.step(false, 1)
@@ -357,7 +375,7 @@ priv fn rebind(mut app: App, shells: view Shells, move c: Commands, action: exon
 
 /// Carries out the chosen line.
 priv fn choose(mut app: App, shells: view Shells, draft: exon.settings.Settings, choice: Choice, now: u64)
-    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
 {
     let docks = app.frame.settings.docks.clone()
     match choice {
@@ -379,7 +397,7 @@ priv fn choose(mut app: App, shells: view Shells, draft: exon.settings.Settings,
             app.frame.commands = .None
             change_settings(mut app, shells, match dial {
                 .TextSize => .FontSize { size: draft.font_size }
-                .Scanlines | .Glow | .Sound => .Effects { effects: draft.effects }
+                .Scanlines | .Glow | .Sound | .NoticeSound => .Effects { effects: draft.effects }
                 .Strength | .Brightness | .Blend => .Tuning { tuning: draft.colors.tuning }
             }, now)
             settle(mut app, shells, now)

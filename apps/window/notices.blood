@@ -1,0 +1,424 @@
+/// Tells people about terminals they aren't looking at: in EXON's window with the glitch of the
+/// startup, and through the desktop while another program has the keyboard. A desktop draws its
+/// notifications itself, so that one is plain, and the one in EXON waits.
+namespace exon.window
+
+priv const CARD_W: f32 = 344.0
+priv const CARD_H: f32 = 66.0
+priv const CARD_GAP: f32 = 9.0
+/// Program output can ask for attention thousands of times a second.
+priv const MOST_HEARD: u64 = 8
+priv const DESKTOP_EVERY_NS: u64 = 2_000_000_000
+priv const CUE_EVERY_NS: u64 = 1_000_000_000
+/// A bell in the pane you look at: this many steps of a broken border, and then a rest, so that it
+/// never flashes three times in a second.
+priv const RING_STEPS: u64 = 4
+priv const RING_REST_NS: u64 = 600_000_000
+/// A pointer that was left lying on a notice doesn't hold it forever.
+priv const POINTER_RESTS_NS: u64 = 10_000_000_000
+
+/// What the terminals said since the last round. Kept until then, because output is read where no
+/// sound can be played and no program started.
+pub enum Heard {
+    Bell { pane: u64 }
+    Said { pane: u64, title: str, body: str }
+    /// A command that took long.
+    Ended { pane: u64, took_ns: u64 }
+    /// The program of a pane ended in trouble.
+    Stopped { pane: u64, how: str }
+    Clicked { pane: u64, target: ui.terminal.LinkTarget }
+}
+
+/// A border that shakes because of a bell.
+@derive(Copy, Eq, Show)
+pub struct Ring {
+    pub pane: u64
+    pub since_ns: u64
+    pub step: u64
+}
+
+/// The notification on the desktop. There is at most one, about the newest notice.
+pub struct Desktop {
+    /// The process that holds it. GNOME takes a notification away when its sender leaves.
+    sender: Option<u64> = .None
+    sent_ns: u64 = 0
+    /// What to send next.
+    next: Option<exon.notices.Notice> = .None
+}
+
+// Who sees what
+
+priv fn has_keyboard(app: App) -> bool { app.windows.any { s => s.look.focused } }
+
+/// Whether a person who works in EXON sees this pane now.
+priv fn in_view(app: App, pane: u64) -> bool {
+    if !has_keyboard(app) { return false }
+    let w = surface_of(app, pane)
+    if app.windows[w].hidden_since is .Some(_) { return false }
+    panes_in(app, w).any { p => p.0 == pane }
+}
+
+/// Where a pane is, for people.
+priv fn place_of(app: App, pane: u64) -> str {
+    if surface_of(app, pane) != 0 { return "own window" }
+    if tab_of(app, pane) is .Some(t) { return "tab ${t + 1}" }
+    for s in app.frame.shelves { for t in 0..s.tabs.len() { if s.tabs[t].tree.contains(pane) { return "${s.name}, tab ${t + 1}" } } }
+    ""
+}
+
+// Hearing
+
+/// Keeps what a terminal said, but no more than could ever be shown.
+priv fn hear(mut app: App, h: Heard) {
+    if app.heard.len() >= MOST_HEARD && !(h is .Clicked { .. }) { return }
+    if h is .Bell(pane) && app.heard.any({ x => x is .Bell(p) && p == pane }) { return }
+    app.heard.push(h.clone())
+}
+
+/// A notification in one of the three ways that programs ask for one.
+priv fn hear_said(mut app: App, pane: u64, ext: vt.OscExtEvent) {
+    match ext {
+        .Notification { title, body } => hear(mut app, .Said { pane, title: title.clone(), body: body.clone() })
+        .KittyNotification { notification: n, .. } => {
+            // It may come in parts: a title first, and then a body under the same name.
+            let text = if n.encoding_base64 { from_base64(n.payload) } else { n.payload.clone() }
+            let (title, body) = match n.payload_type {
+                "" | "title" => (text, "")
+                "body" => ("", text)
+                _ => return
+            }
+            let whole = if app.parts.lookup(pane) is .Some(p) { ("${p.0}$title", "${p.1}$body") } else { (title, body) }
+            if whole.0.len() + whole.1.len() > MOST_COMMAND { whole = ("", "") }
+            if n.done {
+                let _ = app.parts.remove(pane)
+                if !whole.0.is_empty() || !whole.1.is_empty() { hear(mut app, .Said { pane, title: whole.0, body: whole.1 }) }
+            } else { app.parts.insert(pane, whole) }
+        }
+        _ => {}
+    }
+}
+
+priv fn from_base64(text: str) -> str {
+    let room = std.buf.filled<u8>(text.len(), 0)
+    let n = std.enc.base64_decode_with(std.bytes.of_str(text).view_of(), .Standard, .Lenient, mut room) catch { std.Malformed { .. } => 0 }
+    let out = std.bytes.Bytes.new()
+    for i in 0..n { out.push_byte(room.get(i)) }
+    out.into_str_lossy()
+}
+
+/// Looks at a shell's own marks after each output, to notice when a long command ends.
+priv fn follow_command(mut app: App, i: u64, now: u64) {
+    let busy = is_running(app.frame.panes[i].state.term)
+    let since = app.frame.panes[i].busy_since
+    if busy {
+        if since is .None { app.frame.panes[i].busy_since = .Some(now) }
+        return
+    }
+    let .Some(began) = since else { return }
+    app.frame.panes[i].busy_since = .None
+    let took_ns = now - std.num.min(began, now)
+    let least = app.frame.settings.notices.commands
+    let pane = app.frame.panes[i].id
+    if least > 0 && took_ns >= least * 1_000 * MS && !in_view(app, pane) { hear(mut app, .Ended { pane, took_ns }) }
+}
+
+/// Whether the newest mark says that a command runs. Marks are in the order of the screen, and
+/// `clear` puts new ones above old ones, so the last few are compared by when they came.
+pub fn is_running(term: vt.Terminal) -> bool {
+    let n = term.prompt_marks_len()
+    let newest: u64 = 0
+    let busy = false
+    for i in n - std.num.min(n, 64)..n {
+        let .Some(m) = term.prompt_mark_at(i) else { continue }
+        let came = term.prompt_marks().sequence_at(i) ?? 0
+        if came < newest { continue }
+        newest = came
+        busy = m.phase is .Output(code) && code is .None
+    }
+    busy
+}
+
+/// Acts on everything that was heard.
+priv fn take_heard(mut app: App, shells: view Shells, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+{
+    for h in move std.mem.take(mut app.heard) {
+        match move h {
+            .Bell(pane) => if in_view(app, pane) { ring_bell(mut app, pane, now) } else if app.frame.settings.notices.bell { raise(mut app, .Bell, name_of(app, pane), "rang the bell", pane, now) }
+            .Said { pane, title, body } => {
+                // The name of the terminal stands in when the program gives no title.
+                let (first, second) = (exon.page.clean(title).trim(), exon.page.clean(body).trim())
+                if first.is_empty() && second.is_empty() { continue }
+                raise(mut app, .Message, if first.is_empty() { name_of(app, pane) } else { first }, second, pane, now)
+            }
+            .Ended { pane, took_ns } => {
+                let .Some(i) = app.frame.pane_index(pane) else { continue }
+                let m = last_moment(mut app.frame.panes[i], app.home.dir)
+                let command = if m.command.is_empty() { name_of(app, pane) } else { exon.assistant.hide(plain_line(m.command.lines()[0])).0 }
+                let took = exon.notices.span(took_ns)
+                if m.status is .Some(code) && code != 0 { raise(mut app, .Failed, command, "failed with status $code after $took", pane, now) } else { raise(mut app, .Done, command, "done after $took", pane, now) }
+            }
+            .Stopped { pane, how } => raise(mut app, .Failed, name_of(app, pane), how, pane, now)
+            .Clicked { pane, target } => open_link(mut app, shells, pane, target, now)
+        }
+    }
+}
+
+priv fn name_of(app: App, pane: u64) -> str { if app.frame.pane_index(pane) is .Some(i) { exon.page.clean(app.frame.panes[i].title) } else { "terminal" } }
+
+// Telling
+
+priv fn raise(mut app: App, kind: exon.notices.Kind, title: str, body: str, pane: u64, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    if !in_view(app, pane) && !app.frame.unseen.contains(pane) {
+        app.frame.unseen.push(pane)
+        mark_main(mut app)
+    }
+    tell(mut app, exon.notices.Notice { kind, title: exon.page.short(title, 120), body: exon.page.short(body, 300), pane: .Some(pane), place: place_of(app, pane) }, now)
+}
+
+/// EXON's own words about something the person just did.
+priv fn say_notice(mut app: App, title: str, body: str, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    tell(mut app, exon.notices.Notice { kind: .Note, title: title.clone(), body: exon.page.clean(body), pane: .None, place: "" }, now)
+}
+
+priv fn tell(mut app: App, n: exon.notices.Notice, now: u64) needs { std.sys.Fs, std.sys.Process } {
+    let s = app.frame.settings.notices
+    if s.desktop && !has_keyboard(app) && !app.offscreen { app.desktop.next = .Some(n.clone()) }
+    if s.style is .Off { return }
+    if !app.board.post(n) || app.offscreen || now - std.num.min(app.cue_ns, now) < CUE_EVERY_NS && app.cue_ns > 0 { return }
+    app.cue_ns = now
+    play_cue(app.home, n.kind, now, app.frame.settings.effects.notice_sound)
+}
+
+priv fn ring_bell(mut app: App, pane: u64, now: u64) {
+    if app.frame.settings.notices.style is .Off { return }
+    for r in app.frame.rings { if r.pane == pane && now - std.num.min(r.since_ns, now) < RING_REST_NS { return } }
+    app.frame.rings.retain { r => r.pane != pane }
+    app.frame.rings.push(Ring { pane, since_ns: now, step: 0 })
+    let w = surface_of(app, pane)
+    app.windows[w].dirty = true
+}
+
+/// Moves every notice on, once a round.
+priv fn update_notices(mut app: App, now: u64) needs { std.sys.Process } {
+    for id in app.frame.unseen.clone() {
+        if app.frame.pane_index(id) is .Some(_) && !in_view(app, id) { continue }
+        app.frame.unseen.retain { x => x != id }
+        app.board.visited(id, now)
+        mark_main(mut app)
+    }
+    for i in 0..app.frame.rings.len() {
+        let step = (now - std.num.min(app.frame.rings[i].since_ns, now)) / exon.boot.STEP_NS
+        if step == app.frame.rings[i].step || app.frame.rings[i].step >= RING_STEPS { continue }
+        app.frame.rings[i].step = step
+        let w = surface_of(app, app.frame.rings[i].pane)
+        app.windows[w].dirty = true
+    }
+    app.frame.rings.retain { r => now - std.num.min(r.since_ns, now) < RING_REST_NS }
+    if !app.board.is_empty() || !app.frame.cards.is_empty() {
+        app.board.tick(watcher(app, now), now)
+        let cards = app.board.cards(app.frame.settings.notices.style, now)
+        if cards != app.frame.cards {
+            app.frame.cards = move cards
+            mark_main(mut app)
+        }
+    }
+    if has_keyboard(app) {
+        app.desktop.next = .None
+        if app.desktop.sender is .Some(pid) {
+            withdraw(pid)
+            app.desktop.sender = .None
+        }
+    } else if app.desktop.next is .Some(n) && now - std.num.min(app.desktop.sent_ns, now) >= DESKTOP_EVERY_NS {
+        app.desktop.sender = send_to_desktop(n, app.board.waiting(), app.desktop.sender)
+        app.desktop.sent_ns = now
+        app.desktop.next = .None
+    }
+}
+
+priv fn watcher(app: App, now: u64) -> exon.notices.Watcher {
+    if app.windows[0].hidden_since is .Some(_) || !(app.frame.boot.phase is .Done) { return .Nobody }
+    if !has_keyboard(app) { return .Aside }
+    let moved = now - std.num.min(app.windows[0].moved_ns, now) < POINTER_RESTS_NS
+    .Here { over: if moved && app.frame.card_at(app.windows[0].x, app.windows[0].y) is .Some(hit) { .Some(hit.0) } else { .None } }
+}
+
+/// When notices need the next round, if nothing else happens.
+priv fn notices_due(app: App, now: u64) -> Option<u64> {
+    let due = if watcher(app, now) is .Nobody { .None } else { app.board.next_change(app.frame.settings.notices.style, now) }
+    if app.frame.rings.any({ r => r.step < RING_STEPS }) { due = .Some(std.num.min(due ?? std.u64.MAX, now + exon.boot.STEP_NS)) }
+    if app.desktop.next is .Some(_) { due = .Some(std.num.min(due ?? std.u64.MAX, std.num.max(app.desktop.sent_ns + DESKTOP_EVERY_NS, now))) }
+    due
+}
+
+/// Shows the pane that a notice is about.
+priv fn go_to_pane(mut app: App, shells: view Shells, pane: u64, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let away: Option<str> = .None
+    for s in app.frame.shelves { if s.tabs.any({ t => t.tree.contains(pane) }) { away = .Some(s.name.clone()) } }
+    if away is .Some(name) { open_workspace(mut app, shells, name, now) }
+    // A terminal in a window of its own can't be brought forward: only the desktop may do that.
+    let .Some(t) = tab_of(app, pane) else { return }
+    app.frame.active = t
+    focus_pane(mut app, shells, pane, now)
+}
+
+// Drawing
+
+pub fn Frame.card_rect(f: Frame, i: u64) -> ui.Rect {
+    let r = f.workspace()
+    let w = std.f32.min(CARD_W, r.w - 16.0)
+    ui.Rect.new(r.x + r.w - w - 12.0, r.y + 12.0 + (CARD_H + CARD_GAP) * i.to_f32(), w, CARD_H)
+}
+
+/// The notice under a point, and whether the point is on its cross.
+pub fn Frame.card_at(f: Frame, x: f32, y: f32) -> Option<(u64, bool)> {
+    for i in 0..f.cards.len() {
+        let r = f.card_rect(i)
+        if holds(r, x, y) { return .Some((f.cards[i].id, x >= r.x + r.w - 24.0 && y < r.y + 22.0)) }
+    }
+    .None
+}
+
+/// On the overlay plane, because the terminal's text would otherwise show through.
+priv fn notices_layer(f: Frame, mut v: ui.View<Msg>) {
+    if f.cards.is_empty() { return }
+    v.col("notices", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        for i in 0..f.cards.len() { draw_card(f, f.cards[i], f.card_rect(i), mut v) }
+    }
+}
+
+priv fn draw_card(f: Frame, c: exon.notices.Card, r: ui.Rect, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let tone = if c.kind is .Failed { p.danger } else { p.accent }
+    if !c.broken { halo(f, mut v, r, tone, 8) }
+    // Three slices, each with its line of text. In a glitch they slip apart.
+    let cell = SMALL * 0.6
+    let lines = [c.tag.clone(), c.title.clone(), c.body.clone()]
+    let tops = [0.0f32, 22.0, 44.0, r.h]
+    for s in 0..3u64 {
+        let dx = lines[s].shift.to_f32() * cell * 1.5
+        let y = r.y + tops[s]
+        let h = tops[s + 1] - tops[s]
+        if lines[s].shift != 0 { fill(mut v, r.x - dx * 0.6, y, r.w, h, p.danger, 0.22 * c.cover) }
+        fill(mut v, r.x + dx, y, r.w, h, p.surface, c.cover)
+        fill(mut v, r.x + dx, y, 3.0, h, tone, c.cover)
+        fill(mut v, r.x + dx + r.w - 1.0, y, 1.0, h, tone, 0.6 * c.cover)
+        if s == 0 { fill(mut v, r.x + dx, y, r.w, 1.0, tone, 0.6 * c.cover) }
+        if s == 2 { fill(mut v, r.x + dx, y + h - 1.0, r.w, 1.0, tone, 0.6 * c.cover) }
+    }
+    let x = r.x + 14.0
+    let wide = r.w - 28.0
+    let place_w = exon.page.width(c.place).to_f32() * TINY * 0.6
+    broken_line(mut v, p, x, r.y + 7.0, c.tag, wide - place_w - 20.0, TINY, tone, c)
+    tinted_label(mut v, x, r.y + 7.0, wide - 16.0, c.place, TINY, ink(p.text_dim, c.cover), .Right)
+    // The cross, drawn as the font's own would sit too low.
+    tinted_label(mut v, r.x + r.w - 20.0, r.y + 5.0, 12.0, "x", SMALL, ink(p.text_dim, c.cover), .Left)
+    broken_line(mut v, p, x, r.y + 23.0, c.title, wide, 13.0, p.text, c)
+    broken_line(mut v, p, x, r.y + 45.0, c.body, wide, SMALL, p.text_dim, c)
+}
+
+/// A line that may be out of place, with the red shadow of the startup.
+priv fn broken_line(mut v: ui.View<Msg>, p: exon.theme.Palette, x: f32, y: f32, l: exon.notices.Line, w: f32, size: f32, color: exon.theme.Rgb, c: exon.notices.Card) {
+    let text = fit(l.text, w, size)
+    if !c.broken {
+        tinted_label(mut v, x, y, w, text, size, ink(color, c.cover), .Left)
+        return
+    }
+    glitch_line(mut v, p, ui.Rect.new(x, y, size * 0.6, size * 1.2), exon.boot.Row { text, shift: l.shift }, size, color, c.cover)
+}
+
+/// Each character is placed by hand: block glyphs may come from a font of another width. `cell` is
+/// the place of the first one.
+priv fn glitch_line(mut v: ui.View<Msg>, p: exon.theme.Palette, cell: ui.Rect, row: exon.boot.Row, size: f32, color: exon.theme.Rgb, cover: f32) {
+    let x = cell.x + cell.w * row.shift.to_f32()
+    for c in row.text.chars() {
+        let glyph = std.text.from_scalar(c)
+        if c != ' ' {
+            if row.shift != 0 { glyph_at(mut v, x - cell.w * 0.5, cell.y, cell.w, cell.h, glyph, size, p.danger, cover * 0.5) }
+            glyph_at(mut v, x, cell.y, cell.w, cell.h, glyph, size, color, cover)
+        }
+        x += cell.w * exon.page.width(glyph).to_f32()
+    }
+}
+
+/// A bell in a pane that is in view: its border breaks for a moment.
+priv fn ring_marks(f: Frame, mut v: ui.View<Msg>, pane: u64, r: ui.Rect) {
+    let p = f.palette
+    for ring in f.rings {
+        if ring.pane != pane || ring.step >= RING_STEPS { continue }
+        outline(mut v, r, p.danger)
+        if !(f.settings.notices.style is .Glitch) { continue }
+        for i in 0..10u64 {
+            let along = exon.boot.roll(ring.since_ns, ring.step, i)
+            let long = 24.0 + 90.0 * exon.boot.roll(ring.since_ns, ring.step, i + 20)
+            let off = exon.boot.roll(ring.since_ns, ring.step, i + 40) * 6.0 - 3.0
+            let color = if i % 3 == 0 { p.danger } else { p.accent }
+            let x = r.x + along * std.f32.max(r.w - long, 0.0)
+            let y = if i % 2 == 0 { r.y } else { r.y + r.h - 1.0 }
+            fill(mut v, x, y + off, long, 2.0, color, 0.9)
+        }
+    }
+}
+
+/// Marks a tab or a workspace in which something waits to be seen.
+priv fn unseen_mark(mut v: ui.View<Msg>, p: exon.theme.Palette, r: ui.Rect) {
+    fill(mut v, r.x + r.w - 9.0, r.y + 3.0, 6.0, 6.0, p.bg, 1.0)
+    fill(mut v, r.x + r.w - 8.0, r.y + 4.0, 4.0, 4.0, p.danger, 1.0)
+}
+
+pub fn Frame.is_unseen(f: Frame, tabs: Vec<Tab>) -> bool { f.unseen.any { id => tabs.any { t => t.tree.contains(id) } } }
+
+// The desktop and the speakers
+
+/// Holds one notification until it is closed. The mark in its environment is how `WITHDRAW` knows
+/// that a process number still means this very process. An old one is gone before the new one comes,
+/// or GNOME would take both away.
+priv const SEND: str = r##"command -v notify-send >/dev/null 2>&1 || exit 0
+if [ -n "$3" ]; then sh -c "$4" exon "$3"; pause=.3; fi
+EXON_NOTICE=1 sh -c 'sleep "$3"; exec notify-send --wait --app-name=EXON --icon=exon --hint=string:desktop-entry:exon -- "$1" "$2"' exon "$1" "$2" "${pause:-0}" </dev/null >/dev/null 2>&1 &
+echo $!"##
+priv const WITHDRAW: str = r##"tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | grep -qx EXON_NOTICE=1 && kill "$1""##
+/// Silent while notifications are turned off on the desktop.
+priv const CUE: str = r##"{ [ "$(gsettings get org.gnome.desktop.notifications show-banners 2>/dev/null)" = false ] && exit
+for p in pw-play paplay aplay; do command -v "$p" && exec "$p" "$1"; done; } </dev/null >/dev/null 2>&1 &"##
+
+priv fn send_to_desktop(n: exon.notices.Notice, waiting: u64, old: Option<u64>) -> Option<u64> needs { std.sys.Process } {
+    let more = if waiting > 1 { "\nand ${waiting - 1} more in EXON" } else { "" }
+    let place = if n.place.is_empty() { "" } else { "  (${n.place})" }
+    let body = escape_markup("${n.body}$place$more")
+    let said = script(SEND, [n.title.clone(), body, if old is .Some(pid) { "$pid" } else { "" }, WITHDRAW.clone()])
+    let pid = std.num.parse_u64((said ?? "").trim()) ?? 0
+    if pid > 1 { .Some(pid) } else { .None }
+}
+
+priv fn withdraw(pid: u64) needs { std.sys.Process } { let _ = script(WITHDRAW, ["$pid"]) }
+
+/// Desktops read a little markup in the second line, which a program must not be able to write.
+pub fn escape_markup(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+priv fn play_cue(home: Home, kind: exon.notices.Kind, seed: u64, volume: f32) needs { std.sys.Fs, std.sys.Process } {
+    if volume <= 0.0 { return }
+    let which: exon.boot.Cue = match kind {
+        .Done => .Good
+        .Failed | .Note => .Bad
+        .Bell | .Message => .Neutral
+    }
+    let file = std.path.join(home.cache, "notice.wav")
+    try {
+        std.sys.Fs.make_dir_all(home.cache)?
+        std.sys.Fs.write_atomic(file, exon.boot.cue(which, seed, volume).view_of())?
+    } catch { std.sys.IoError { .. } => return }
+    let _ = script(CUE, [file])
+}
+
+/// Runs a short shell script and gives what it printed, or nothing if it failed. Anything that takes long must go to the
+/// background in the script itself: the window waits.
+priv fn script(text: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", text.clone(), "exon"]
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.timeout_ns = START_NS
+    try { .Some(std.sys.Process.run(cmd)?.stdout) } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => .None }
+}
