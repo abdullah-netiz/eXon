@@ -1,0 +1,281 @@
+/// Everything around the terminals: a pure function from `Frame` to drawing commands. It reads no
+/// clock and no files, so a screenshot of a given `Frame` is always the same.
+namespace exon.window
+
+priv const BAR: f32 = 30.0
+priv const STATUS: f32 = 24.0
+priv const LEFT: f32 = 232.0
+priv const RIGHT: f32 = 248.0
+priv const GAP: f32 = 8.0
+/// Between two split panes. Wide enough to grab.
+priv const SPLIT_GAP: f32 = 6.0
+/// The title line of a terminal in a window of its own.
+priv const POPPED_BAR: f32 = 24.0
+/// Below this width the side panels would leave too little room to work, so they step aside.
+priv const PANELS_MIN_WIDTH: f32 = 980.0
+priv const SMALL: f32 = 11.0
+priv const TINY: f32 = 9.5
+
+/// The interface sends no messages through the toolkit: keys go to the terminal first.
+@derive(Copy, Eq)
+pub enum Msg { Idle }
+
+/// What runs in a pane.
+@derive(Eq, Show)
+pub enum Launch {
+    Shell
+    Program { args: Vec<str> }
+    /// `ssh` to a saved server.
+    Server { name: str }
+}
+
+/// One shell and what it shows.
+pub struct Pane {
+    pub id: u64
+    pub title: str
+    pub cwd: str
+    pub running: bool
+    pub launch: Launch
+    pub started_ns: u64
+    pub state: ui.terminal.PaneState
+}
+
+pub struct Tab {
+    pub id: u64
+    pub tree: exon.layout.Tree
+}
+
+pub struct Frame {
+    /// The main window's size and focus.
+    pub w: f32
+    pub h: f32
+    pub focused: bool
+    pub palette: exon.theme.Palette
+    pub clock: str
+    pub date: str
+    pub vitals: Vitals
+    /// Every open pane: those in tabs and those in windows of their own.
+    pub panes: Vec<Pane>
+    pub tabs: Vec<Tab>
+    pub active: u64
+    /// The home folder, which the status bar writes as `~`.
+    pub home: str
+    pub keywords: Vec<str>
+    pub servers: Vec<exon.servers.Server>
+    /// The last answer from each server that was looked at.
+    pub seen: Vec<Seen>
+    pub panels: bool
+    /// Panels in windows of their own.
+    pub popped: Vec<exon.settings.Panel>
+    pub settings: exon.settings.Settings
+    /// What is wrong in the settings file, or empty.
+    pub problem: str
+    /// How to open the palette.
+    pub hint: str
+    /// The palette, while it is open.
+    pub commands: Option<Commands>
+    pub boot: exon.boot.Frame
+}
+
+/// What one window shows.
+@derive(Copy, Eq, Show)
+pub enum Shows {
+    Main
+    Panel { panel: exon.settings.Panel }
+    Pane { id: u64 }
+}
+
+@derive(Copy)
+pub struct Look {
+    pub shows: Shows
+    pub w: f32
+    pub h: f32
+    pub focused: bool
+}
+
+pub fn Frame.shows_panels(f: Frame) -> bool { f.panels && f.w >= PANELS_MIN_WIDTH }
+
+pub fn Frame.pane_index(f: Frame, id: u64) -> Option<u64> {
+    for i in 0..f.panes.len() { if f.panes[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The pane that has the keyboard while the main window is focused.
+pub fn Frame.current(f: Frame) -> Option<u64> {
+    if f.active < f.tabs.len() { .Some(f.tabs[f.active].tree.focused) } else { .None }
+}
+
+/// The space the active tab's panes share, borders included.
+pub fn Frame.workspace(f: Frame) -> exon.layout.Rect {
+    let left = if f.shows_panels() && dock_in_use(f, f.settings.docks.left) { LEFT + GAP } else { 0.0 }
+    let right = if f.shows_panels() && dock_in_use(f, f.settings.docks.right) { RIGHT + GAP } else { 0.0 }
+    exon.layout.Rect {
+        x: GAP + left, y: BAR + 26.0
+        w: std.f32.max(f.w - left - right - GAP * 2.0, 42.0), h: std.f32.max(f.h - BAR - STATUS - 34.0, 42.0)
+    }
+}
+
+pub fn Frame.placement(f: Frame) -> exon.layout.Placement {
+    if f.active >= f.tabs.len() { return exon.layout.Placement { panes: [], dividers: [] } }
+    f.tabs[f.active].tree.place(f.workspace(), SPLIT_GAP)
+}
+
+/// The part of a pane's place that its text may use, inside the border.
+pub fn inside(r: exon.layout.Rect) -> ui.Rect { ui.Rect.new(r.x + 1.0, r.y + 1.0, std.f32.max(r.w - 2.0, 1.0), std.f32.max(r.h - 2.0, 1.0)) }
+
+/// Where the terminal goes in a window of its own.
+pub fn popped_rect(look: Look) -> ui.Rect {
+    ui.Rect.new(1.0, POPPED_BAR, std.f32.max(look.w - 2.0, 40.0), std.f32.max(look.h - POPPED_BAR - 1.0, 40.0))
+}
+
+/// The space a panel gets in a window of its own.
+pub fn popped_panel_rect(look: Look) -> ui.Rect {
+    ui.Rect.new(12.0, 12.0, std.f32.max(look.w - 24.0, 40.0), std.f32.max(look.h - 24.0, 30.0))
+}
+
+pub fn draw_window(f: Frame, look: Look, mut v: ui.View<Msg>) {
+    v.stack("exon", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(f.palette.bg, 1.0)), clip_children: true }) }) { mut v =>
+        match look.shows {
+            .Main => main_window(f, mut v)
+            .Panel(panel) => v.col("chrome", ui.Box.fill()) { mut v =>
+                window_edge(f, look, mut v)
+                draw_panel(f, panel, popped_panel_rect(look), true, mut v)
+            }
+            .Pane(id) => popped_pane(f, look, id, mut v)
+        }
+        scanlines(f, look, mut v)
+    }
+}
+
+priv fn window_edge(f: Frame, look: Look, mut v: ui.View<Msg>) {
+    outline(mut v, ui.Rect.new(0.0, 0.0, look.w, look.h), if look.focused { f.palette.border_active } else { f.palette.border })
+}
+
+priv fn popped_pane(f: Frame, look: Look, id: u64, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let .Some(i) = f.pane_index(id) else { return }
+    v.col("chrome", ui.Box.fill()) { mut v =>
+        window_edge(f, look, mut v)
+        let head = ui.Rect.new(8.0, 2.0, look.w - 16.0, 20.0)
+        fill(mut v, 0.0, 0.0, 14.0, 2.0, p.accent, 1.0)
+        label(mut v, head.x, 5.0, head.w, fit(f.panes[i].title, head.w - 30.0, SMALL), SMALL, p.text_dim, .Left)
+        pop_icon(mut v, p, pop_button(head), true)
+    }
+    terminal(f, id, popped_rect(look), mut v)
+}
+
+priv fn main_window(f: Frame, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let placed = f.placement().panes
+    let current = f.current() ?? 0
+    v.col("chrome", ui.Box.fill()) { mut v =>
+        top_bar(f, mut v)
+        tabs(f, mut v)
+        for pane in placed {
+            let r = pane.rect
+            if f.focused && pane.id == current { halo(f, mut v, ui.Rect.new(r.x, r.y, r.w, r.h), p.border_active, 7) }
+            outline(mut v, ui.Rect.new(r.x, r.y, r.w, r.h), if f.focused && pane.id == current { p.border_active } else { p.border })
+        }
+        for slot in f.slots() { draw_panel(f, slot.panel, slot.rect, false, mut v) }
+        status_bar(f, mut v)
+    }
+    for pane in placed { terminal(f, pane.id, inside(pane.rect), mut v) }
+    if f.focused { for pane in placed { if pane.id == current { inner_light(f, mut v, ui.Rect.new(pane.rect.x, pane.rect.y, pane.rect.w, pane.rect.h)) } } }
+    if f.commands is .Some(c) { commands_layer(f, c, mut v) }
+    if f.boot.cover > 0.0 { boot_layer(f, mut v) }
+}
+
+priv fn terminal(f: Frame, id: u64, r: ui.Rect, mut v: ui.View<Msg>) {
+    let .Some(i) = f.pane_index(id) else { return }
+    v.col("place-$id", ui.Box { h: .Fill, pad: ui.Insets { left: r.x, top: r.y } }) { mut v =>
+        v.stack("pane", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            ui.terminal.view_pane(f.panes[i].state, mut v)
+        }
+    }
+}
+
+priv fn top_bar(f: Frame, mut v: ui.View<Msg>) {
+    let p = f.palette
+    lit_label(f, mut v, 12.0, 8.0, 60.0, "EXON", 13.0, p.accent, .Left)
+    label(mut v, 62.0, 10.0, 200.0, "// ${f.date}", SMALL, p.text_faint, .Left)
+    label(mut v, 260.0, 10.0, f.w - 272.0, f.hint, TINY, p.text_dim, .Right)
+    fill(mut v, 0.0, BAR - 2.0, f.w, 1.0, p.border, 1.0)
+    halo(f, mut v, ui.Rect.new(12.0, BAR - 3.0, 38.0, 3.0), p.accent, 7)
+    fill(mut v, 12.0, BAR - 3.0, 38.0, 3.0, p.accent, 1.0)
+}
+
+priv fn tab_width(f: Frame) -> f32 { std.f32.min(f.workspace().w / std.num.max(f.tabs.len(), 1).to_f32(), 190.0) }
+
+/// The tab under a point.
+pub fn Frame.tab_at(f: Frame, x: f32, y: f32) -> Option<u64> {
+    let r = f.workspace()
+    if y < r.y - 20.0 || y >= r.y || x < r.x { return .None }
+    let i = ((x - r.x) / tab_width(f)).to_u64()
+    if i < f.tabs.len() { .Some(i) } else { .None }
+}
+
+/// The tab's place in the row, its focused pane's title, and how many panes it has when split.
+pub fn Frame.tab_label(f: Frame, i: u64) -> str {
+    let tree = f.tabs[i].tree
+    let title = if f.pane_index(tree.focused) is .Some(p) { f.panes[p].title.clone() } else { "shell" }
+    let n = tree.panes().len()
+    if n > 1 { "${i + 1} [$n] $title" } else { "${i + 1} $title" }
+}
+
+priv fn tabs(f: Frame, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let r = f.workspace()
+    let w = tab_width(f)
+    for i in 0..f.tabs.len() {
+        let x = r.x + w * i.to_f32()
+        let on = i == f.active
+        if on {
+            halo(f, mut v, ui.Rect.new(x, r.y - 20.0, w - 4.0, 20.0), p.accent, 7)
+            fill(mut v, x, r.y - 20.0, w - 4.0, 20.0, p.accent, 1.0)
+        } else { outline(mut v, ui.Rect.new(x, r.y - 20.0, w - 4.0, 20.0), p.border) }
+        label(mut v, x + 8.0, r.y - 17.0, w - 20.0, fit(f.tab_label(i), w - 20.0, SMALL), SMALL, if on { p.bg } else { p.text_dim }, .Left)
+    }
+}
+
+priv fn status_bar(f: Frame, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let y = f.h - STATUS
+    fill(mut v, 0.0, y, f.w, 1.0, p.border, 1.0)
+    let cwd = ""
+    if f.current() is .Some(id) && f.pane_index(id) is .Some(i) { cwd = short_cwd(f.panes[i].cwd, f.home) }
+    let left = if f.problem.is_empty() { cwd } else { f.problem }
+    label(mut v, 12.0, y + 6.0, f.w - 240.0, fit(left, f.w - 240.0, SMALL), SMALL, if f.problem.is_empty() { p.text_dim } else { p.danger }, .Left)
+    let zoomed = f.active < f.tabs.len() && f.tabs[f.active].tree.zoomed
+    label(mut v, f.w - 212.0, y + 6.0, 200.0, if zoomed { "ZOOMED  ${p.name}" } else { p.name }, SMALL, p.accent, .Right)
+}
+
+/// Drawn on the overlay plane, because the terminal's text would otherwise show through.
+priv fn boot_layer(f: Frame, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let cover = f.boot.cover
+    v.col("boot", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(p.bg, cover)), overlay: true }) }) { mut v =>
+        let size = std.f32.min(f.w / 60.0, 22.0)
+        let advance = size * 0.6
+        let line = size * 1.2
+        let left = (f.w - advance * exon.boot.LOGO_COLS.to_f32()) / 2.0
+        let top = f.h / 2.0 - line * 4.0
+        for r in 0..f.boot.rows.len() {
+            let row = f.boot.rows[r]
+            let y = top + line * r.to_f32()
+            // Each character is placed by hand: block glyphs may come from a font of another width.
+            let col: u64 = 0
+            for c in row.text.chars() {
+                if c != ' ' {
+                    let x = left + advance * col.to_f32() + advance * row.shift.to_f32()
+                    let glyph = std.text.from_scalar(c)
+                    if row.shift != 0 { glyph_at(mut v, x - advance * 0.5, y, advance, line, glyph, size, p.danger, cover * 0.5) }
+                    glyph_at(mut v, x, y, advance, line, glyph, size, p.accent, cover)
+                }
+                col += 1
+            }
+        }
+        let bar = advance * exon.boot.LOGO_COLS.to_f32()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top + line * 7.0, bar, 2.0), fill: ink(p.border, cover) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top + line * 7.0, bar * f.boot.status, 2.0), fill: ink(p.accent, cover) })
+    }
+}

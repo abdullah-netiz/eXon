@@ -1,0 +1,227 @@
+/// Saved servers in the window: connecting, connecting again, saving new ones, and looking whether
+/// they are up.
+namespace exon.window
+
+/// How long a look stays good. Each one is a line in the server's log, so not too often.
+priv const LOOK_EVERY_NS: u64 = 60_000_000_000
+priv const CHECKER_REST_NS: u64 = 2_000_000_000
+
+@derive(Eq, Show)
+pub struct Seen {
+    pub name: str
+    pub reach: exon.reach.Reach
+}
+
+/// Between the window and the checker.
+pub struct Checks {
+    pub servers: Vec<exon.servers.Server>
+    /// Whether anyone can see the answers.
+    pub wanted: bool
+    /// New answers for the window to take.
+    pub seen: Vec<Seen>
+}
+
+/// Looks at one server after another, on its own thread because a server that is down takes
+/// seconds to say so.
+priv fn checker_worker(move checks: std.sync.Shared<std.sync.Mutex<Checks>>, stop: view std.sync.WaitFlag, host: u64, parent_tid: u64)
+    needs { std.sys.Net, std.sys.Process, std.sys.Clock, UiWake }
+{
+    if std.perf.thread_id() == parent_tid {
+        std.sync.Shared.release_mutex(move checks)
+        return
+    }
+    let looked: Map<str, u64> = Map.new()
+    while !stop.is_set() {
+        let list = std.sync.Shared.with_mutex<Checks, Vec<exon.servers.Server>>(checks, |mut c: Checks| -> Vec<exon.servers.Server> {
+            if c.wanted { c.servers.clone() } else { [] }
+        })
+        for s in list {
+            if stop.is_set() { break }
+            if !may_look(s) { continue }
+            // By address too, so that a corrected address is looked at right away.
+            let key = "${s.name} ${s.address.text()}"
+            let now = std.sys.Clock.now()
+            if looked.lookup(key) is .Some(at) && now - at < LOOK_EVERY_NS { continue }
+            let seen = Seen { name: s.name.clone(), reach: exon.reach.look(s.address.host, (s.address.port ?? 22).to_u16()) }
+            looked.insert(key, std.sys.Clock.now())
+            std.sync.Shared.with_mutex(checks) { mut c => c.seen.push(move seen) }
+            let _ = wake_ui(host)
+        }
+        let _ = stop.wait_timeout(CHECKER_REST_NS)
+    }
+    std.sync.Shared.release_mutex(move checks)
+}
+
+/// Only servers saved in EXON, and only those reached directly: a stop on the way would answer for
+/// itself, not for the server behind it.
+pub fn may_look(s: exon.servers.Server) -> bool { s.check && !s.from_ssh_config && s.through.is_empty() }
+
+/// Tells the checker what to look at, and takes its answers.
+priv fn share_checks(mut app: App, checks: view std.sync.Shared<std.sync.Mutex<Checks>>) {
+    let wanted = panel_visible(app, .Servers)
+    let changed = app.servers_changed
+    app.servers_changed = false
+    let list: Vec<exon.servers.Server> = if changed { app.frame.servers.clone() } else { [] }
+    let news = std.sync.Shared.with_mutex<Checks, Vec<Seen>>(checks, |mut c: Checks| -> Vec<Seen> {
+        c.wanted = wanted
+        if changed { c.servers = list.clone() }
+        std.mem.take(mut c.seen)
+    })
+    if news.is_empty() { return }
+    for n in news {
+        app.frame.seen.retain { s => s.name != n.name }
+        app.frame.seen.push(n.clone())
+    }
+    mark_panels(mut app, [.Servers])
+}
+
+/// Saved servers and those in `~/.ssh/config`, and what is wrong in the file.
+priv fn read_servers(files: Files) -> (Vec<exon.servers.Server>, Vec<exon.servers.Problem>) needs { std.sys.Fs } {
+    let book = exon.servers.parse(read_text(files.servers) ?? "")
+    let configured = exon.servers.read_ssh_config(read_text(files.ssh_config) ?? "")
+    (exon.servers.together(book.servers, configured), book.problems)
+}
+
+priv fn take_servers(mut app: App, servers: Vec<exon.servers.Server>) {
+    if servers == app.frame.servers { return }
+    // An answer about an old address says nothing about the new one.
+    let kept: Vec<Seen> = []
+    for s in app.frame.seen {
+        for now in servers {
+            if now.name == s.name && app.frame.server(s.name) is .Some(before) && before.address == now.address { kept.push(s.clone()) }
+        }
+    }
+    app.frame.seen = move kept
+    app.frame.servers = servers.clone()
+    app.servers_changed = true
+    mark_panels(mut app, [.Servers])
+}
+
+pub fn Frame.server(f: Frame, name: str) -> Option<exon.servers.Server> {
+    for s in f.servers { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// How many terminals are connected to a server.
+pub fn Frame.connections(f: Frame, name: str) -> u64 {
+    let n: u64 = 0
+    for p in f.panes { if p.running && p.launch is .Server(to) && to == name { n += 1 } }
+    n
+}
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Quiet, Good, Bad, Live }
+
+/// What the panel says about a server.
+pub fn Frame.server_state(f: Frame, s: exon.servers.Server) -> (str, Tone) {
+    let open = f.connections(s.name)
+    if open > 0 { return (if open == 1 { "connected" } else { "$open connected" }, .Live) }
+    if s.from_ssh_config { return ("ssh config", .Quiet) }
+    if !s.through.is_empty() { return ("through ${s.through}", .Quiet) }
+    if !s.check { return ("", .Quiet) }
+    for n in f.seen {
+        if n.name == s.name {
+            return match n.reach {
+                .Up(ms) => (if ms == 0 { "<1 ms" } else { "$ms ms" }, .Good)
+                .Down => ("down", .Bad)
+                .NoName => ("not found", .Bad)
+            }
+        }
+    }
+    ("...", .Quiet)
+}
+
+priv fn servers_panel(f: Frame, r: ui.Rect, mut v: ui.View<Msg>) {
+    let p = f.palette
+    if f.servers.is_empty() {
+        label(mut v, r.x, r.y + 1.0, r.w, fit("none yet: save one in the palette", r.w, SMALL), SMALL, p.text_faint, .Left)
+        return
+    }
+    let y = r.y + 1.0
+    for s in f.servers {
+        if y + ROW > r.y + r.h { return }
+        let (note, tone) = f.server_state(s)
+        let color = match tone {
+            .Quiet => p.text_faint
+            .Good => p.ok
+            .Bad => p.danger
+            .Live => p.accent
+        }
+        // Filled when it is up, an outline otherwise, so that color is not the only sign.
+        let dot = ui.Rect.new(r.x, y + 4.0, 7.0, 7.0)
+        if tone is .Good | .Live { fill(mut v, dot.x, dot.y, dot.w, dot.h, color, 1.0) } else { outline(mut v, dot, color) }
+        let room = r.w - 20.0 - note.len().to_f32() * SMALL * 0.6
+        label(mut v, r.x + 14.0, y, room, fit(s.name, room, SMALL), SMALL, if tone is .Live { p.text } else { p.text_dim }, .Left)
+        label(mut v, r.x, y, r.w, note, SMALL, color, .Right)
+        y += ROW
+    }
+}
+
+/// The server on a line of the panel, whose list starts at the top of `r`.
+pub fn Frame.server_line(f: Frame, r: ui.Rect, x: f32, y: f32) -> Option<u64> {
+    let top = r.y + HEAD + 1.0
+    if x < r.x || x >= r.x + r.w || y < top || y >= r.y + r.h { return .None }
+    let i = ((y - top) / ROW).to_u64()
+    if i < f.servers.len() && top + ROW * (i + 1).to_f32() <= r.y + r.h + 1.0 { .Some(i) } else { .None }
+}
+
+// Connecting
+
+priv fn connect(mut app: App, shells: view Shells, name: str, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let id = app.next_id
+    if !start_pane(mut app, shells, id, "", inside(app.frame.workspace()), .Server { name: name.clone() }) { return }
+    add_tab(mut app, exon.layout.Tree.new(id))
+    sync_layout(mut app, shells, now)
+}
+
+/// Ends whatever the last connection left switched on (mouse, hidden cursor, colors), so the next one
+/// starts clean below what is already there.
+priv const FRESH_LINE: str = "\x1b[!p\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[0m\r\n"
+
+/// Connects a pane whose connection has ended. What it showed stays.
+priv fn reconnect(mut app: App, shells: view Shells, id: u64, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let .Some(i) = app.frame.pane_index(id) else { return }
+    let launch = app.frame.panes[i].launch.clone()
+    let .Some(session) = start_session(app, launch, app.frame.panes[i].cwd, app.frame.panes[i].state.term.size()) else {
+        say_in(mut app, i, "\r\n[this server is no longer saved - Ctrl+Shift+W closes the pane]\r\n", now)
+        return
+    }
+    // A new number, so that nothing still on its way from the old connection ends up here.
+    let next = app.next_id
+    app.next_id += 1
+    shells_push_cmd(shells.shared, shells.waker, .Remove { shell_id: id })
+    shells_push_cmd(shells.shared, shells.waker, .Add { shell_id: next, local: move session })
+    app.frame.panes[i].id = next
+    app.frame.panes[i].running = true
+    app.frame.panes[i].started_ns = std.sys.Clock.now()
+    for t in 0..app.frame.tabs.len() { app.frame.tabs[t].tree.replace(id, next) }
+    for w in 0..app.windows.len() { if app.windows[w].look.shows is .Pane(shown) && shown == id { app.windows[w].look.shows = .Pane { id: next } } }
+    if app.grabbed == .Some(id) { app.grabbed = .None }
+    // Leaving the full screen also moves the cursor back, so only if a program was still in it.
+    if app.frame.panes[i].state.term.is_alt_screen() { say_in(mut app, i, "\x1b[?1049l", now) }
+    say_in(mut app, i, FRESH_LINE, now)
+    sync_layout(mut app, shells, now)
+}
+
+/// Writes EXON's own words into a terminal.
+priv fn say_in(mut app: App, i: u64, text: str, now: u64) {
+    let actions: Vec<ui.terminal.PaneAction> = []
+    app.frame.panes[i].state.feed(text, now, mut actions)
+}
+
+/// Saves a server and shows it in the palette, ready to connect.
+priv fn save_server(mut app: App, name: str, address: exon.servers.Address) -> Option<str> needs { std.sys.Fs } {
+    let made: Option<exon.servers.Server> = try { .Some(exon.servers.Server.new(name, address)?) } catch { exon.servers.Refused { message } => return .Some(message) }
+    let .Some(server) = made else { return .None }
+    let path = app.home.servers_file.clone()
+    let trouble = edit_file(path, .Server { server })
+    if trouble is .None {
+        let (servers, _) = read_servers(files_of(app))
+        take_servers(mut app, servers)
+    }
+    trouble
+}

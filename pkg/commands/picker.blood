@@ -1,0 +1,74 @@
+/// A list that narrows as you type. It knows nothing of what the lines mean.
+namespace exon.commands
+
+pub struct Picker {
+    pub query: str
+    priv lines: Vec<str>
+    /// Lines that match, best first.
+    pub shown: Vec<u64>
+    /// Position in `shown`.
+    pub selected: u64
+}
+
+pub fn Picker.new(move lines: Vec<str>) -> Picker {
+    let p = Picker { query: "", lines: move lines, shown: [], selected: 0 }
+    p.search()
+    p
+}
+
+pub fn Picker.write(mut p: Picker, text: str) {
+    p.query.push(text)
+    p.search()
+}
+
+pub fn Picker.erase(mut p: Picker) {
+    let kept = ""
+    let last: Option<u32> = .None
+    for c in p.query.chars() {
+        if last is .Some(before) { std.text.push_scalar(mut kept, before) }
+        last = .Some(c)
+    }
+    p.query = kept
+    p.search()
+}
+
+pub fn Picker.clear(mut p: Picker) {
+    p.query = ""
+    p.search()
+}
+
+/// Replaces the lines, keeping what was typed and the place in the list.
+pub fn Picker.replace(mut p: Picker, move lines: Vec<str>) {
+    let at = p.selected
+    p.lines = move lines
+    p.search()
+    p.selected = std.num.min(at, std.num.max(p.shown.len(), 1) - 1)
+}
+
+priv fn Picker.search(mut p: Picker) {
+    p.selected = 0
+    // Without a query the given order says more than any score.
+    if p.query.trim().is_empty() {
+        p.shown = Vec.from_fn(p.lines.len()) { i => i }
+        return
+    }
+    let m = fuzzy.Matcher.new(.Insensitive)
+    p.shown = [r.index for r in m.rank_lines(p.query, p.lines.view_of(), 0, .Fuzzy)]
+}
+
+/// Moves the selection, going round at either end.
+pub fn Picker.step(mut p: Picker, down: bool, by: u64) {
+    let n = p.shown.len()
+    if n == 0 { return }
+    p.selected = if down {
+        if p.selected == n - 1 { 0 } else { std.num.min(p.selected + by, n - 1) }
+    } else if p.selected == 0 { n - 1 } else { p.selected - std.num.min(by, p.selected) }
+}
+
+/// The line that is selected, as its number in the list given to `new`.
+pub fn Picker.chosen(p: Picker) -> Option<u64> { p.shown.get_cloned(p.selected) }
+
+/// The first of `rows` visible positions, so that the selection is always on screen.
+pub fn Picker.scroll(p: Picker, rows: u64) -> u64 {
+    if p.selected < rows { 0 } else { p.selected + 1 - rows }
+}

@@ -1,0 +1,11 @@
+/// `exon.keywords`: user-defined words that run several commands. Pure: no host access, so the
+/// program that runs them (`apps/cli`) and the window share one set of rules.
+Package {
+    name: "exon.keywords"
+    caps: []
+    deps: [Dep { name: "toml", source: .Blood }]
+    batches: [
+        Batch { name: "exon.keywords", include: ["pkg/keywords/*.blood"], exclude: ["pkg/keywords/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/keywords/*_tests.blood"] }
+    ]
+}

@@ -1,0 +1,64 @@
+namespace exon.keywords
+
+priv fn compiled(step: str) -> str {
+    let params: Vec<Param> = []
+    try { compile_step(step, mut params)? } catch { TemplateError { message } => "error: $message" }
+}
+
+priv fn why(step: str) -> bool { compiled(step).starts_with("error: ") }
+
+test "a bare placeholder becomes a quoted parameter" {
+    assert compiled("dig +short {target}") == "dig +short \"$${1}\""
+}
+
+test "a placeholder inside double quotes keeps the caller's quotes" {
+    assert compiled("curl \"https://{target}/x\"") == "curl \"https://$${1}/x\""
+}
+
+test "single quotes, shell variables and brace expansion are left alone" {
+    for s in ["awk '{print}'", "echo $${home}", "echo {a,b}", "seq {1..5}", "{ ls; }", "find . -exec ls {} +", "curl -w \"%{http_code}\"", "echo \\{target}", "echo $$'it\\'s {x}'"] {
+        assert compiled(s) == s
+    }
+}
+
+test "one name used twice is one parameter, and numbers follow first use" {
+    let params: Vec<Param> = []
+    let a = compile_step("dig {domain} A {domain} MX", mut params)?
+    let b = compile_step("echo {other} {domain}", mut params)?
+    assert a == "dig \"$${1}\" A \"$${1}\" MX"
+    assert b == "echo \"$${2}\" \"$${1}\""
+    assert usage(params) == "<domain> <other>"
+}
+
+test "defaults and rest parameters show in the usage line" {
+    let params: Vec<Param> = []
+    let _ = compile_step("x {a} {n=50} {b=/tmp/x y}", mut params)?
+    assert usage(params) == "<a> [n=50] [b=/tmp/x y]"
+    let more: Vec<Param> = []
+    let _ = compile_step("git commit -m {message...}", mut more)?
+    assert usage(more) == "<message...>"
+}
+
+test "broken templates are refused" {
+    assert why("echo \"open")
+    assert why("echo 'open")
+    assert why("x {a...} {b}")
+    assert why("x {a=1} {b}")
+    assert why("x {a=1} {a=2}")
+}
+
+test "binding fills defaults and joins the rest" {
+    let params: Vec<Param> = [Param { name: "a" }, Param { name: "n", fallback: .Some("50") }]
+    assert bind(params, ["x"])? == ["x", "50"]
+    assert bind(params, ["x", "7"])? == ["x", "7"]
+    let rest: Vec<Param> = [Param { name: "message", rest: true }]
+    assert bind(rest, ["fix", "the", "bug"])? == ["fix the bug"]
+}
+
+test "binding refuses missing, extra and option-like words" {
+    let params: Vec<Param> = [Param { name: "target" }]
+    for words in [Vec.new<str>(), ["a", "b"], ["-oN/etc/passwd"]] {
+        let refused = try { let _ = bind(params, words.view_of())?; false } catch { TemplateError { .. } => true }
+        assert refused
+    }
+}

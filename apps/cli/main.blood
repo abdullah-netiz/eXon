@@ -1,0 +1,233 @@
+namespace exon.cli
+
+priv const VERSION: str = "exon 0.1.0"
+priv const HELP: str = """
+EXON: your own words for the commands you run.
+
+  exon key                           list your keywords
+  exon key add NAME [COMMAND...]     add or replace one; asks for the commands if you give none
+      --about TEXT                     what it is for
+      --confirm                        ask before running it
+      --keep-going                     carry on after a step fails
+  exon key show NAME                 show what one does
+  exon key remove NAME               delete one
+  exon key edit                      open the file in your editor
+  exon key starter                   add the starter set, keeping your own
+  exon key sync                      rewrite the launchers, after moving EXON
+  exon run [--yes] NAME [WORD...]    run one by name
+  exon server                        list your SSH servers
+  exon server add NAME ADDRESS       save one, for example: exon server add web01 me@10.0.0.5:2222
+      --key PATH                       a key file to use
+      --through NAME                   another server to go through
+      --about TEXT                     what it is for
+      --no-check                       don't look whether it is up
+  exon server connect NAME           connect, with your system's ssh
+  exon server check [NAME...]        say whether they answer
+  exon server remove NAME            forget one
+  exon server edit                   open the file in your editor
+  exon settings [edit|check|path]    edit EXON's settings, check them, or say where they are
+  exon autostart [on|off]            open EXON when you log in, or say whether it does
+
+In a command, {target} is a word you type after the keyword, {lines=50} has a default, and
+{message...} takes the rest of the line:
+
+  exon key add gear5 'ping -c 3 {host}' 'curl -sSI {host}'
+  gear5 example.com
+"""
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try { dispatch(args.view_of())? } catch {
+            Refusal { message } => {
+                std.sys.Stdio.eprintln("exon: $message")
+                2
+            }
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("exon: $path: ${describe(kind)}")
+                1
+            }
+        }
+    }
+}
+
+pub fn dispatch(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Clock } fails { Refusal, std.sys.IoError }
+{
+    let verb = if args.len() > 0 { args[0].clone() } else { "help" }
+    match verb {
+        "help" | "-h" | "--help" => say(HELP.trim())?
+        "-V" | "--version" => say(VERSION)?
+        "run" => return run(args[1..args.len()])?
+        "key" | "keys" => return key(args[1..args.len()])?
+        "server" | "servers" => return server(args[1..args.len()])?
+        "settings" => return settings(args[1..args.len()])?
+        "autostart" => return autostart(args[1..args.len()])?
+        _ => fail Refusal { message: "unknown command `$verb`. Try `exon help`." }
+    }
+    0
+}
+
+priv fn run(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Clock } fails { Refusal, std.sys.IoError }
+{
+    let yes = args.len() > 0 && args[0] == "--yes"
+    let rest = if yes { args[1..args.len()] } else { args }
+    if rest.len() == 0 { fail Refusal { message: "run what? Try `exon key` to see your keywords." } }
+    let paths = locate()?
+    let k = find(paths, rest[0])?
+    run_keyword(k, rest[1..rest.len()], paths.bin, yes)?
+}
+
+priv fn key(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let verb = if args.len() > 0 { args[0].clone() } else { "list" }
+    let rest = if args.len() > 0 { args[1..args.len()] } else { args }
+    let paths = locate()?
+    match verb {
+        "list" => list(paths)?
+        "add" => add(paths, rest)?
+        "show" => say(exon.keywords.render(find(paths, only(rest, "show")?)?).trim())?
+        "remove" => {
+            let name = only(rest, "remove")?
+            let _ = find(paths, name)?
+            let _ = change_file(paths, .Remove(name.clone()))?
+            sync(paths)?
+            say("Removed $name.")?
+        }
+        "starter" => {
+            let _ = change_file(paths, .Starter)?
+            sync(paths)?
+            list(paths)?
+        }
+        "sync" => sync(paths)?
+        "edit" => return edit(paths)?
+        _ => fail Refusal { message: "unknown command `key $verb`. Try `exon help`." }
+    }
+    0
+}
+
+priv fn add(paths: Paths, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let name = ""
+    let about = ""
+    let rules = exon.keywords.Rules {}
+    let commands: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        match a {
+            "--confirm" => rules.confirm = true
+            "--keep-going" => rules.keep_going = true
+            "--about" => {
+                if i >= args.len() { fail Refusal { message: "--about needs some text" } }
+                about = args[i].clone()
+                i += 1
+            }
+            _ => if a.starts_with("--") {
+                fail Refusal { message: "unknown option `$a`" }
+            } else if name.is_empty() {
+                name = a
+            } else {
+                commands.push(a)
+            }
+        }
+    }
+    if name.is_empty() { fail Refusal { message: "add what? For example: exon key add gear5 'ping -c 3 {host}'" } }
+    refuse_taken(paths, name)?
+    if commands.is_empty() { commands = ask_commands(name)? }
+    let k = try { exon.keywords.Keyword.new(name, about, commands.view_of(), rules)? } catch {
+        exon.keywords.TemplateError { message } => fail Refusal { message: "can't add `$name`: $message" }
+    }
+    let _ = change_file(paths, .Upsert(k.clone()))?
+    sync(paths)?
+    say("Saved. Use it like this: ${k.usage()}")?
+    path_hint(paths)?
+}
+
+/// A keyword named after an installed program would never run, because the program comes first.
+priv fn refuse_taken(paths: Paths, name: str) needs { std.sys.Env, std.sys.Fs } fails { Refusal } {
+    if exon.keywords.name_problem(name) is .Some(message) { fail Refusal { message: "can't use `$name`: $message" } }
+    if std.sys.which(name, .AllowScripts) is .Some(found) {
+        if (std.path.parent(found) ?? "") != paths.bin {
+            fail Refusal { message: "`$name` is already a program ($found). Pick another name." }
+        }
+    }
+}
+
+priv fn ask_commands(name: str) -> Vec<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let asking = std.sys.Stdio.is_tty(0)
+    if asking { say("What should `$name` run? One command per line, then an empty line.")? }
+    let input = Input.new()
+    let commands: Vec<str> = []
+    while true {
+        if asking { std.sys.Stdio.write_out("  ${commands.len() + 1}> ")? }
+        let line = (input.line()? ?? "").trim()
+        if line.is_empty() { break }
+        commands.push(line)
+    }
+    commands
+}
+
+priv fn list(paths: Paths) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let book = exon.keywords.parse(read_file(paths)?)
+    report(paths, book)
+    if book.keywords.is_empty() {
+        say("No keywords yet. Add one with `exon key add NAME`, or get a starter set with `exon key starter`.")?
+        return
+    }
+    let paint = Paint { on: std.sys.Stdio.is_tty(1) && std.sys.Env.var_non_empty("NO_COLOR") is .None }
+    let width: u64 = 0
+    for k in book.keywords { width = std.num.max(width, k.usage().len()) }
+    for k in book.keywords {
+        let usage = k.usage()
+        let gap = ""
+        for _i in usage.len()..width + 2 { gap.push(" ") }
+        say("${paint.accent(usage)}$gap${k.about}")?
+    }
+    path_hint(paths)?
+}
+
+/// Opens the file, then checks it so a mistake shows up now and not at the next use.
+priv fn edit(paths: Paths) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let _ = change_file(paths, .Touch)?
+    open_editor(paths.file)?
+    let book = exon.keywords.parse(read_file(paths)?)
+    report(paths, book)
+    sync(paths)?
+    if book.problems.is_empty() { 0 } else { 1 }
+}
+
+priv fn find(paths: Paths, name: str) -> exon.keywords.Keyword needs { std.sys.Fs } fails { Refusal } {
+    let book = exon.keywords.parse(read_file(paths)?)
+    if book.find(name) is .Some(k) { return k }
+    for p in book.problems {
+        if p.name == name || p.name.is_empty() { fail Refusal { message: "`$name` in ${paths.file}: ${p.message}" } }
+    }
+    fail Refusal { message: "no keyword `$name`. Try `exon key` to see yours." }
+}
+
+priv fn sync(paths: Paths) needs { std.sys.Fs, std.sys.Process } fails { Refusal, std.sys.IoError } {
+    let names = [k.name.clone() for k in exon.keywords.parse(read_file(paths)?).keywords]
+    sync_launchers(paths, std.sys.Process.self_path()?, names)?
+}
+
+priv fn report(paths: Paths, book: exon.keywords.Book) needs { std.sys.Stdio } {
+    for p in book.problems {
+        let place = if p.name.is_empty() { "" } else { " [${p.name}]" }
+        std.sys.Stdio.eprintln("exon: ${paths.file}$place: ${p.message}")
+    }
+}
+
+/// EXON panes have the folder on `PATH` already; another terminal needs one line.
+priv fn path_hint(paths: Paths) needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    if path.split(":").contains(paths.bin) { return }
+    say("\nTo use keywords in this terminal too, run:\n  export PATH=\"$$PATH:${paths.bin}\"")?
+}
+
+priv fn only(args: [str], verb: str) -> str fails { Refusal } {
+    if args.len() != 1 { fail Refusal { message: "`key $verb` needs one keyword name" } }
+    args[0].clone()
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$s\n")? }

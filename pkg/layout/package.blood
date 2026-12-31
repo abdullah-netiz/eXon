@@ -1,0 +1,10 @@
+/// `exon.layout`: how the panes of one tab share its space. Pure: it knows numbers and rectangles,
+/// never a window or a shell.
+Package {
+    name: "exon.layout"
+    caps: []
+    batches: [
+        Batch { name: "exon.layout", include: ["pkg/layout/*.blood"], exclude: ["pkg/layout/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/layout/*_tests.blood"] }
+    ]
+}

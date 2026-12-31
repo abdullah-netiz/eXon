@@ -1,0 +1,154 @@
+/// Parsers answer `.None` for text they don't recognise, and the interface then says
+/// "unavailable". EXON never shows a made-up number.
+namespace exon.telemetry
+
+/// Running totals since boot; two of them make a usage figure.
+@derive(Copy, Eq, Show)
+pub struct CpuTicks { pub busy: u64, pub total: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Memory { pub total_kb: u64, pub available_kb: u64, pub swap_total_kb: u64, pub swap_free_kb: u64 }
+
+/// Bytes moved since boot.
+@derive(Copy, Eq, Show)
+pub struct Traffic { pub inbound: u64, pub outbound: u64 }
+
+@derive(Eq, Show)
+pub struct ProcessTicks { pub pid: u64, pub name: str, pub ticks: u64, pub rss_pages: u64 }
+
+/// The overall `cpu` line of `/proc/stat`. Waiting for a disk counts as idle.
+pub fn parse_cpu(stat: str) -> Option<CpuTicks> {
+    for line in stat.lines() {
+        if !line.starts_with("cpu ") { continue }
+        let f = words(line)
+        if f.len() < 8 { return .None }
+        let total: u64 = 0
+        // Guest time (fields 9 and 10) is already part of user time.
+        for i in 1..std.num.min(f.len(), 9) { total += number(f[i])? }
+        return .Some(CpuTicks { busy: total - number(f[4])? - number(f[5])?, total })
+    }
+    .None
+}
+
+/// Share of the time between two readings spent working, from 0 to 1.
+pub fn cpu_usage(before: CpuTicks, now: CpuTicks) -> f32 {
+    if now.total <= before.total || now.busy < before.busy { return 0.0 }
+    std.num.min((now.busy - before.busy).to_f32() / (now.total - before.total).to_f32(), 1.0)
+}
+
+pub fn parse_memory(meminfo: str) -> Option<Memory> {
+    .Some(Memory {
+        total_kb: meminfo_field(meminfo, "MemTotal:")?
+        available_kb: meminfo_field(meminfo, "MemAvailable:")?
+        swap_total_kb: meminfo_field(meminfo, "SwapTotal:")?
+        swap_free_kb: meminfo_field(meminfo, "SwapFree:")?
+    })
+}
+
+/// The interface that carries the default route in `/proc/net/route`. Counting only this one
+/// keeps VPN and container traffic from being counted twice.
+pub fn parse_default_interface(route: str) -> Option<str> {
+    for line in route.lines() {
+        let f = words(line)
+        if f.len() > 7 && f[1] == "00000000" && f[7] == "00000000" { return .Some(f[0].clone()) }
+    }
+    .None
+}
+
+pub fn parse_traffic(net_dev: str, interface: str) -> Option<Traffic> {
+    for line in net_dev.lines() {
+        let parts = line.split(":")
+        if parts.len() != 2 || parts[0].trim() != interface { continue }
+        let f = words(parts[1])
+        if f.len() < 9 { return .None }
+        return .Some(Traffic { inbound: number(f[0])?, outbound: number(f[8])? })
+    }
+    .None
+}
+
+/// Bytes read (`inbound`) and written (`outbound`) by whole disks in `/proc/diskstats`.
+/// Partitions, loop devices and compressed memory would count the same bytes again.
+pub fn parse_disks(diskstats: str) -> Option<Traffic> {
+    let sum = Traffic { inbound: 0, outbound: 0 }
+    let found = false
+    for line in diskstats.lines() {
+        let f = words(line)
+        if f.len() < 10 || !is_whole_disk(f[2]) { continue }
+        found = true
+        // The kernel always counts in 512-byte sectors, whatever the disk uses.
+        sum.inbound += number(f[5])? * 512
+        sum.outbound += number(f[9])? * 512
+    }
+    if found { .Some(sum) } else { .None }
+}
+
+pub fn parse_uptime(uptime: str) -> Option<u64> {
+    number(uptime.split(".")[0])
+}
+
+/// One `/proc/PID/stat` line. The name sits in parentheses and may itself hold spaces and
+/// parentheses, so fields are counted from the last `)`.
+pub fn parse_process(stat: str) -> Option<ProcessTicks> {
+    let open = try { stat.find("(")? } catch { NotFound { .. } => return .None }
+    let close: Option<u64> = .None
+    for i in 0..stat.len() { if stat.byte(i) == ')' { close = .Some(i) } }
+    let .Some(end) = close else { return .None }
+    if end < open { return .None }
+    let tail = stat[end + 1..stat.len()].clone()
+    let f = words(tail)
+    if f.len() < 22 { return .None }
+    .Some(ProcessTicks {
+        pid: number(stat[0..open])?
+        name: stat[open + 1..end].clone()
+        ticks: number(f[11])? + number(f[12])?
+        rss_pages: number(f[21])?
+    })
+}
+
+/// `512 B`, `1.2 KB`, `80 MB`: at most three digits, so columns stay still.
+pub fn bytes_text(n: u64) -> str {
+    let units = ["B", "KB", "MB", "GB", "TB"]
+    let whole = n
+    let tenth: u64 = 0
+    let u: u64 = 0
+    while whole >= 1_000 && u + 1 < units.len() {
+        tenth = whole % 1_024 * 10 / 1_024
+        whole = whole / 1_024
+        u += 1
+    }
+    if u > 0 && whole < 10 { "$whole.$tenth ${units[u]}" } else { "$whole ${units[u]}" }
+}
+
+/// `2d 06:23` or `06:23:47`.
+pub fn uptime_text(seconds: u64) -> str {
+    let days = seconds / 86_400
+    let clock = "${two(seconds / 3_600 % 24)}:${two(seconds / 60 % 60)}"
+    if days > 0 { "${days}d $clock" } else { "$clock:${two(seconds % 60)}" }
+}
+
+pub fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn meminfo_field(text: str, name: str) -> Option<u64> {
+    for line in text.lines() {
+        if line.starts_with(name) {
+            let f = words(line)
+            return if f.len() > 1 { number(f[1]) } else { .None }
+        }
+    }
+    .None
+}
+
+priv fn is_whole_disk(name: str) -> bool {
+    if name.starts_with("nvme") || name.starts_with("mmcblk") { return !name[4..name.len()].contains("p") }
+    let letters = name.starts_with("sd") || name.starts_with("vd") || name.starts_with("xvd")
+    letters && !(name.byte(name.len() - 1) >= '0' && name.byte(name.len() - 1) <= '9')
+}
+
+priv fn words(line: str) -> Vec<str> { [w.clone() for w in line.replace("\t", " ").split(" ") if !w.is_empty()] }
+
+priv fn number(s: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(s.trim())?) } catch {
+        std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
+    }
+}

@@ -1,0 +1,108 @@
+/// The keywords EXON offers a new user. They are ordinary keywords: once written to the person's
+/// file they can be edited or removed like any other.
+namespace exon.keywords
+
+/// Only tools found on a stock Fedora or Ubuntu are assumed, except `nmap` and `whois`.
+pub const STARTER: str = r#"# Your EXON keywords. Type a keyword in any EXON pane to run its steps in order.
+#
+# {target}       a word you type after the keyword
+# {lines=50}     the same, with a default
+# {message...}   everything left on the line
+#
+# confirm = true      asks before running
+# keep_going = true   carries on after a step fails
+
+[byakugan]
+about = "See through a target: DNS, open ports, web headers. Only scan what you may test."
+confirm = true
+keep_going = true
+steps = [
+    "dig +short {target}",
+    "nmap -sV --top-ports 100 {target}",
+    "curl -sSIL --max-time 10 {target}",
+]
+
+[ryoiki]
+about = "Domain expansion: a domain's DNS records and owner"
+keep_going = true
+steps = [
+    "dig +noall +answer {domain} A {domain} AAAA {domain} MX {domain} NS {domain} TXT",
+    "whois {domain} | head -n 40",
+]
+
+[sharingan]
+about = "Copy a web server's moves: headers, status, timing"
+steps = [
+    "curl -sSIL --max-time 10 {url}",
+    "curl -sSL -o /dev/null --max-time 10 -w 'status %{http_code}  time %{time_total}s  ip %{remote_ip}\\n' {url}",
+]
+
+[shikai]
+about = "Release a file's true form: type, size, SHA-256"
+steps = ["file {file}", "stat {file}", "sha256sum {file}"]
+
+[scouter]
+about = "Read this machine's power level"
+steps = [
+    "uptime",
+    "free -h",
+    "df -h -x tmpfs -x devtmpfs",
+    "ps -eo pid,comm,%cpu,%mem --sort=-%cpu | head -n 8",
+]
+
+[haki]
+about = "Sense every presence: programs listening on the network"
+steps = ["ss -tulpn"]
+
+[nakama]
+about = "Your crew: this machine's addresses and its neighbours"
+steps = ["ip -br addr", "ip neigh"]
+
+[poneglyph]
+about = "Read the ancient texts: recent warnings in the system log"
+steps = ["journalctl -b -p warning --no-pager -n {lines=50}"]
+
+[tadaima]
+about = "I'm home: where did I leave this Git project?"
+steps = ["git status -sb", "git log --oneline -n 8"]
+
+[kagebunshin]
+about = "Shadow clone a Git repository"
+steps = ["git clone {url}"]
+
+[kamehameha]
+about = "Charge up and fire: commit everything and push"
+confirm = true
+steps = ["git add -A", "git status -s", "git commit -m {message...}", "git push"]
+
+[omaewa]
+about = "You are already dead: stop whatever is using a TCP port"
+confirm = true
+steps = ["ss -tlpn \"sport = :{port}\"", "fuser -k -TERM {port}/tcp"]
+
+[plusultra]
+about = "Go beyond: update the system"
+confirm = true
+steps = ["if command -v dnf >/dev/null; then sudo dnf upgrade; else sudo apt update && sudo apt upgrade; fi"]
+
+[zawarudo]
+about = "Time stops: suspend the computer"
+confirm = true
+steps = ["systemctl suspend"]
+
+[bankai]
+about = "Full release: scouter, haki and nakama together"
+keep_going = true
+steps = ["scouter", "haki", "nakama"]
+"#
+
+/// Adds the starter keywords a file does not have yet. Existing ones are never changed.
+pub fn with_starter(text: str) -> str fails { toml.EditError } {
+    if text.trim().is_empty() { return STARTER.clone() }
+    let have = parse(text)
+    let out = text.clone()
+    for k in parse(STARTER).keywords {
+        if have.find(k.name) is .None { out = upsert(out, k)? }
+    }
+    out
+}

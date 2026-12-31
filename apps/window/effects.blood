@@ -1,0 +1,83 @@
+/// Scanlines and glow. Both are plain rectangles and repeated text, because the window library has no
+/// place for a shader; that also keeps them cheap enough for a window that is always open.
+namespace exon.window
+
+/// One dark line in this many points.
+priv const SCAN_STEP: f32 = 3.0
+/// How dark a line is at full strength. Even then, text keeps most of its light.
+priv const SCAN_DARK: f32 = 0.42
+/// The light inside the focused pane reaches this far over its text.
+priv const INNER_RINGS: u64 = 14
+
+/// The effects to draw now: those being tried in the palette, or the kept ones.
+pub fn Frame.effects(f: Frame) -> exon.settings.Effects { if f.commands is .Some(c) { c.draft.effects } else { f.settings.effects } }
+
+/// Over everything else, so it belongs last in a window.
+priv fn scanlines(f: Frame, look: Look, mut v: ui.View<Msg>) {
+    let strength = f.effects().scanlines
+    if strength <= 0.0 { return }
+    v.col("scanlines", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        for i in 0..scan_count(look.h) { fill(mut v, 0.0, i.to_f32() * SCAN_STEP + SCAN_STEP - 1.0, look.w, 1.0, BLACK, SCAN_DARK * strength) }
+    }
+}
+
+priv const BLACK: exon.theme.Rgb = exon.theme.Rgb { r: 0, g: 0, b: 0 }
+
+pub fn scan_count(h: f32) -> u64 { std.f32.max(h / SCAN_STEP, 0.0).to_u64() }
+
+/// The light of ring `at` out of `rings`; 0 is the edge itself. Colors are blended as light, where
+/// even a little shows clearly on black, so it has to fall off steeply to fade out unseen.
+pub fn ring_light(at: u64, rings: u64, strength: f32) -> f32 {
+    let near = 1.0 - at.to_f32() / std.num.max(rings, 1).to_f32()
+    0.20 * std.f32.clamp(strength, 0.0, 1.0) * near * near * near
+}
+
+/// Light around a rectangle.
+priv fn halo(f: Frame, mut v: ui.View<Msg>, r: ui.Rect, c: exon.theme.Rgb, rings: u64) {
+    let strength = f.effects().glow
+    if strength <= 0.0 { return }
+    for i in 0..rings {
+        let d = i.to_f32() + 1.0
+        ring(mut v, ui.Rect.new(r.x - d, r.y - d, r.w + d * 2.0, r.h + d * 2.0), c, ring_light(i, rings, strength), d)
+    }
+}
+
+/// Light falling inward from the edge of the focused pane, over its text.
+priv fn inner_light(f: Frame, mut v: ui.View<Msg>, r: ui.Rect) {
+    let strength = f.effects().glow
+    if strength <= 0.0 { return }
+    v.col("light", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        for i in 0..INNER_RINGS {
+            let d = i.to_f32() + 1.0
+            ring(mut v, ui.Rect.new(r.x + d, r.y + d, r.w - d * 2.0, r.h - d * 2.0), f.palette.accent, ring_light(i, INNER_RINGS, strength) * 0.7, 0.0)
+        }
+    }
+}
+
+priv fn ring(mut v: ui.View<Msg>, r: ui.Rect, c: exon.theme.Rgb, a: f32, radius: f32) {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let _ = v.paint_rect(ui.PaintRect { at: r, fill: ui.Color.clear(), border_w: 1.0, border_color: ink(c, a), radius })
+}
+
+/// A label with light around its letters: the same letters again, faint and a little to every side.
+/// Large text gets a wide halo; around small text that would only be a smudge.
+priv fn lit_label(f: Frame, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, size: f32, c: exon.theme.Rgb, align: ui.TextAlign) {
+    let strength = f.effects().glow
+    if strength > 0.0 {
+        let large = size > 20.0
+        spread(f, mut v, x, y, w, text, size, 0.7, 0.030 * strength, align)
+        spread(f, mut v, x, y, w, text, size, 1.5, 0.008 * strength, align)
+        if large {
+            spread(f, mut v, x, y, w, text, size, 2.6, 0.006 * strength, align)
+            spread(f, mut v, x, y, w, text, size, 4.0, 0.0025 * strength, align)
+        }
+    }
+    label(mut v, x, y, w, text, size, c, align)
+}
+
+priv fn spread(f: Frame, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, size: f32, reach: f32, light: f32, align: ui.TextAlign) {
+    let color = ink(f.palette.accent, light)
+    for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7), (-0.7, -0.7)] {
+        tinted_label(mut v, x + dx * reach, y + dy * reach, w, text, size, color, align)
+    }
+}

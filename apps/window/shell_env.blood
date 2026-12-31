@@ -1,0 +1,121 @@
+/// How a pane's shell is started.
+namespace exon.window
+
+/// Bash reads this instead of `~/.bashrc`: the person's own file first, then the hooks that tell
+/// EXON where each prompt starts and which folder it is in. The keyword folder is added last in
+/// case `.bashrc` replaced `PATH`.
+priv const BASHRC: str = r##"[ -r "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+[ -r "$EXON_HOOK" ] && . "$EXON_HOOK"
+case ":$PATH:" in *":$EXON_KEYWORDS:"*) ;; *) PATH="$PATH:$EXON_KEYWORDS" ;; esac
+unset EXON_HOOK EXON_KEYWORDS
+"##
+
+/// Variables that describe how EXON itself was started. Without this, Claude Code can mistake a new
+/// pane for a session inside another session, and tools can mistake it for a system service.
+priv const INHERITED: [str; 9] = [
+    "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "AI_AGENT"
+    "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE"
+]
+
+pub struct Home {
+    pub dir: str
+    pub cache: str
+    /// Where the open tabs are remembered.
+    pub state: str
+    pub keywords_file: str
+    pub settings_file: str
+    pub servers_file: str
+    pub ssh_config: str
+    /// Set by EXON for itself; shells start without it.
+    pub private: Vec<str>
+    pub keywords_bin: str
+}
+
+pub fn locate_home() -> Home needs { std.sys.Env } {
+    let dir = std.sys.Env.var_non_empty("HOME") ?? "/"
+    Home {
+        cache: std.path.join(xdg("XDG_CACHE_HOME", dir, ".cache"), "exon")
+        state: std.path.join(xdg("XDG_STATE_HOME", dir, ".local/state"), "exon")
+        keywords_file: std.path.join(xdg("XDG_CONFIG_HOME", dir, ".config"), "exon/keywords.toml")
+        settings_file: std.path.join(xdg("XDG_CONFIG_HOME", dir, ".config"), "exon/settings.toml")
+        servers_file: std.path.join(xdg("XDG_CONFIG_HOME", dir, ".config"), "exon/servers.toml")
+        ssh_config: std.path.join(dir, ".ssh/config")
+        private: []
+        keywords_bin: std.path.join(xdg("XDG_DATA_HOME", dir, ".local/share"), "exon/bin")
+        dir
+    }
+}
+
+priv fn xdg(variable: str, home: str, under: str) -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var(variable) ?? ""
+    if set.starts_with("/") { set } else { std.path.join(home, under) }
+}
+
+/// Starts the person's shell, or `program` with its arguments if one is given.
+pub fn start_shell(home: Home, cwd: str, size: vt.GridSize, program: [str]) -> ui.terminal.LocalSession
+    needs { std.sys.Env, std.sys.Fs, pty.PtySys, std.os.Libc } fails { std.sys.IoError }
+{
+    let shell = std.sys.Env.var_non_empty("SHELL") ?? "/bin/bash"
+    let env: Vec<(str, str)> = [
+        ("TERM_PROGRAM", "EXON")
+        ("EXON", "1")
+        ("PATH", "${std.sys.Env.var("PATH") ?? "/usr/bin:/bin"}:${home.keywords_bin}")
+    ]
+    let unset = [name.clone() for name in INHERITED]
+    for name in home.private { unset.push(name.clone()) }
+    if program.len > 0 { return ui.terminal.LocalSession.spawn_with_env(program[0], program[1..program.len], cwd, size, env.view_of(), .None, move unset)? }
+    let args: Vec<str> = ["-i"]
+    if shell.ends_with("/bash") {
+        std.sys.Fs.make_dir_all(home.cache)?
+        let rc = std.path.join(home.cache, "bashrc")
+        let hook = std.path.join(home.cache, "hook.bash")
+        std.sys.Fs.write_atomic(rc, std.bytes.of_str(BASHRC).view_of())?
+        std.sys.Fs.write_atomic(hook, std.bytes.of_str(ui.terminal.shell_integration_script(.Bash)).view_of())?
+        env.push(("EXON_HOOK", hook))
+        env.push(("EXON_KEYWORDS", home.keywords_bin.clone()))
+        args = ["--rcfile", rc, "-i"]
+    }
+    ui.terminal.LocalSession.spawn_with_env(shell, args.view_of(), cwd, size, env.view_of(), .None, move unset)?
+}
+
+/// The folder in an OSC 7 report such as `file://host/home/me/My%20Work`.
+pub fn decode_cwd(raw: str) -> Option<str> {
+    let path = raw.clone()
+    if raw.starts_with("file://") {
+        let rest = raw[7..raw.len()].clone()
+        let slash = try { rest.find("/")? } catch { NotFound { .. } => return .None }
+        path = rest[slash..rest.len()].clone()
+    }
+    if !path.starts_with("/") { return .None }
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < path.len() {
+        if path.byte(i) == '%' && i + 2 < path.len() {
+            if hex(path.byte(i + 1)) is .Some(hi) && hex(path.byte(i + 2)) is .Some(lo) {
+                out.push_byte(hi * 16 + lo)
+                i += 3
+                continue
+            }
+        }
+        out.push_byte(path.byte(i))
+        i += 1
+    }
+    .Some(plain_line(std.text.from_utf8_lossy(out.view_of())))
+}
+
+/// `~/work` for `/home/me/work`.
+pub fn short_cwd(path: str, home: str) -> str {
+    if path == home { return "~" }
+    if path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() }
+}
+
+/// Text from a program, without control characters, for use outside the terminal grid.
+pub fn plain_line(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c >= 32 && !(c >= 127 && c < 160) { std.text.push_scalar(mut out, c) } }
+    out
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') } else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) } else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) } else { .None }
+}

@@ -1,0 +1,11 @@
+/// `exon.servers`: saved SSH servers. Pure: it reads and writes text and builds the `ssh` command;
+/// connecting and checking are up to the programs.
+Package {
+    name: "exon.servers"
+    caps: []
+    deps: [Dep { name: "toml", source: .Blood }]
+    batches: [
+        Batch { name: "exon.servers", include: ["pkg/servers/*.blood"], exclude: ["pkg/servers/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/servers/*_tests.blood"] }
+    ]
+}

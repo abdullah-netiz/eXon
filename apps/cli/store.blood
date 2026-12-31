@@ -1,0 +1,144 @@
+/// The keywords file and the small launcher scripts that make each keyword a real command.
+///
+/// Launchers sit in their own folder at the end of an EXON pane's `PATH`. A new keyword therefore
+/// works at once in every open pane and every shell, with nothing to reload, and can never take
+/// the place of an installed program.
+namespace exon.cli
+
+/// A failure to show the person as is.
+@derive(Eq, Show)
+pub struct Refusal { pub message: str }
+
+pub struct Paths {
+    /// The keywords file.
+    pub file: str
+    pub settings: str
+    pub servers: str
+    /// Only read, never written.
+    pub ssh_config: str
+    pub bin: str
+}
+
+/// Marks a launcher as ours, so cleaning up never deletes a file someone else put there.
+priv const MARK: str = "# exon keyword launcher"
+priv const EXECUTABLE: u32 = 493 // 0755
+
+pub fn locate() -> Paths needs { std.sys.Env } fails { Refusal } {
+    let config = base_dir("XDG_CONFIG_HOME", ".config")?
+    let data = base_dir("XDG_DATA_HOME", ".local/share")?
+    Paths { file: std.path.join(config, "exon/keywords.toml"), settings: std.path.join(config, "exon/settings.toml")
+        servers: std.path.join(config, "exon/servers.toml"), ssh_config: std.path.join(std.sys.Env.var_non_empty("HOME") ?? "/", ".ssh/config"), bin: std.path.join(data, "exon/bin") }
+}
+
+/// The XDG rules ignore a relative value, so `HOME` is used instead.
+priv fn base_dir(variable: str, under_home: str) -> str needs { std.sys.Env } fails { Refusal } {
+    if std.sys.Env.var_non_empty(variable) is .Some(dir) {
+        if dir.starts_with("/") { return dir }
+    }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail Refusal { message: "HOME is not set" } }
+    std.path.join(home, under_home)
+}
+
+/// The file's text, empty when there is none yet.
+pub fn read_file(paths: Paths) -> str needs { std.sys.Fs } fails { Refusal } { read_text_file(paths.file)? }
+
+/// A file's text, empty when it doesn't exist.
+pub fn read_text_file(path: str) -> str needs { std.sys.Fs } fails { Refusal } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { "" } else { fail Refusal { message: "can't read $path: ${describe(kind)}" } }
+        std.Malformed { .. } => fail Refusal { message: "$path is not UTF-8 text" }
+    }
+}
+
+pub enum Change {
+    Upsert { keyword: exon.keywords.Keyword }
+    Remove { name: str }
+    Starter
+    /// Creates the file if it is missing.
+    Touch
+}
+
+/// Reads the file, applies `change` and writes it back, holding a lock so two panes adding a
+/// keyword at the same moment both keep theirs.
+pub fn change_file(paths: Paths, change: Change) -> str needs { std.sys.Fs } fails { Refusal } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(paths.file)?)?
+        std.sys.Fs.with_lock("${paths.file}.lock", .Exclusive) { () -> str =>
+            let text = read_file(paths)?
+            let next = match change {
+                .Upsert(k) => exon.keywords.upsert(text, k)?
+                .Remove(name) => exon.keywords.remove(text, name)?
+                .Starter => exon.keywords.with_starter(text)?
+                .Touch => text
+            }
+            std.sys.Fs.write_atomic(paths.file, std.bytes.of_str(next).view_of())?
+            next
+        }?
+    } catch {
+        std.sys.IoError { kind, path } => fail Refusal { message: "can't write $path: ${describe(kind)}" }
+        toml.EditError.Parse { error } => fail Refusal { message: "${paths.file} line ${error.line}: ${error.msg}" }
+        toml.EditError.NotFound { path } => fail Refusal { message: "no `$path` in ${paths.file}" }
+        toml.EditError.Conflict { path, msg } => fail Refusal { message: "can't change `$path` in ${paths.file}: $msg" }
+        NotFound { .. } => fail Refusal { message: "no folder for ${paths.file}" }
+        Refusal { message } => fail Refusal { message }
+    }
+}
+
+/// Makes the launcher folder match `names`: writes missing launchers and deletes our stale ones.
+pub fn sync_launchers(paths: Paths, program: str, names: Vec<str>) needs { std.sys.Fs } fails { Refusal } {
+    try {
+        std.sys.Fs.make_dir_all(paths.bin)?
+        for entry in std.sys.Fs.list(paths.bin)? {
+            let path = std.path.join(paths.bin, entry.name)
+            if !names.contains(entry.name) && ((read_launcher(path)? ?? "").contains(MARK)) { std.sys.Fs.remove(path)? }
+        }
+        for name in names {
+            let path = std.path.join(paths.bin, name)
+            let want = launcher(program, name)
+            if read_launcher(path)? is .Some(have) && have == want { continue }
+            write_launcher(path, want)?
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail Refusal { message: "can't update launcher $path: ${describe(kind)}" }
+    }
+}
+
+pub fn launcher(program: str, name: str) -> str {
+    "#!/bin/sh\n$MARK\nexec ${shell_quote(program)} run ${shell_quote(name)} \"$$@\"\n"
+}
+
+pub fn shell_quote(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// The text at `path`, or `.None` when there is no text file there.
+priv fn read_launcher(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind, path: at } => if kind is .NotFound | .IsDir { .None } else { fail std.sys.IoError { kind, path: at } }
+        std.Malformed { .. } => .None
+    }
+}
+
+/// Written beside the final name and renamed, so a pane never runs half a launcher.
+priv fn write_launcher(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let staged = "$path.new"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(staged), .Truncate, EXECUTABLE)?
+    let bytes = std.bytes.of_str(text)
+    try { std.sys.Fs.write_all(fd, bytes.view_of())? } catch {
+        e => {
+            std.sys.Fs.close_quiet(move fd)
+            fail e
+        }
+    }
+    std.sys.Fs.close(move fd)?
+    std.sys.Fs.rename(staged, path)?
+}
+
+pub fn describe(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "it does not exist"
+        .Denied | .NotPermitted => "permission denied"
+        .IsDir => "it is a folder"
+        .NotDir => "part of the path is not a folder"
+        .Other { code } => "system error $code"
+        _ => "the system refused"
+    }
+}

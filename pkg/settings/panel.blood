@@ -1,0 +1,51 @@
+namespace exon.settings
+
+/// The parts of the live interface, each of which can sit in either dock or in its own window.
+@derive(Copy, Eq, Show)
+pub enum Panel { System, Processor, Memory, Disk, Processes, Network, Servers, Keywords }
+
+/// Name in the settings file, and heading.
+priv const PANELS: [(Panel, str, str); 8] = [
+    (.System, "system", "SYSTEM"), (.Processor, "cpu", "CPU"), (.Memory, "memory", "MEMORY"), (.Disk, "disk", "DISK")
+    (.Processes, "processes", "PROCESSES"), (.Network, "network", "NETWORK"), (.Servers, "servers", "SERVERS"), (.Keywords, "keywords", "KEYWORDS")
+]
+
+pub fn panels() -> Vec<Panel> { [entry.0 for entry in PANELS] }
+
+pub fn Panel.name(p: Panel) -> str {
+    for entry in PANELS { if entry.0 == p { return entry.1.clone() } }
+    ""
+}
+
+pub fn Panel.title(p: Panel) -> str {
+    for entry in PANELS { if entry.0 == p { return entry.2.clone() } }
+    ""
+}
+
+pub fn Panel.from_name(name: str) -> Option<Panel> {
+    for entry in PANELS { if entry.1 == name { return .Some(entry.0) } }
+    .None
+}
+
+/// Which panels each side shows, top to bottom. A panel in neither is hidden.
+@derive(Eq, Show)
+pub struct Docks {
+    pub left: Vec<Panel>
+    pub right: Vec<Panel>
+}
+
+pub fn Docks.usual() -> Docks { Docks { left: [.System, .Processor, .Memory, .Disk, .Processes], right: [.Network, .Servers, .Keywords] } }
+
+pub fn Docks.shows(d: Docks, p: Panel) -> bool { d.left.contains(p) || d.right.contains(p) }
+
+/// The docks with a panel taken out.
+pub fn Docks.without(d: Docks, p: Panel) -> Docks {
+    Docks { left: [q for q in d.left if q != p], right: [q for q in d.right if q != p] }
+}
+
+/// The docks with a panel moved to the end of a side.
+pub fn Docks.with(d: Docks, p: Panel, on_left: bool) -> Docks {
+    let out = d.without(p)
+    if on_left { out.left.push(p) } else { out.right.push(p) }
+    out
+}

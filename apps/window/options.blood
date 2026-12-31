@@ -1,0 +1,70 @@
+/// The window's command line.
+namespace exon.window
+
+pub struct Options {
+    /// These two win over the settings file for as long as this window is open.
+    pub theme: Option<str> = .None
+    pub boot: Option<exon.boot.Style> = .None
+    /// Render without a screen, save a picture here and exit.
+    pub screenshot: Option<str> = .None
+    /// When the picture is taken, counted from the start.
+    pub shot_ms: u64 = 3_000
+    /// Typed into the first shell before the picture, so a picture can show real output.
+    pub typed: str = ""
+    pub width: f32 = 1360.0
+    pub height: f32 = 820.0
+    /// Reopen the tabs, splits and folders from last time, and keep remembering them.
+    pub resume: bool = false
+}
+
+pub const HELP: str = """
+exon-window: the EXON terminal
+
+  --theme NAME          amber, copper, green, cyan, magenta or mono
+  --boot STYLE          glitch, still or off
+  --resume              reopen the tabs, splits and folders from last time
+  --screenshot PATH     draw without a screen, save a PNG and exit
+  --shot-ms N           take the picture N milliseconds after starting
+  --type TEXT           type this command first
+"""
+
+/// Fails with a message for the person.
+pub fn parse_options(args: [str]) -> Options fails { BadOption } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--resume" {
+            o.resume = true
+            i += 1
+            continue
+        }
+        if i + 1 >= args.len() { fail BadOption { message: "`${args[i]}` needs a value, or is not an option" } }
+        let value = args[i + 1].clone()
+        match args[i] {
+            "--theme" => {
+                if exon.theme.Palette.builtin(value, exon.theme.Tuning {}) is .None {
+                    fail BadOption { message: "no theme `$value`. Choose one of: ${std.text.join(exon.theme.builtin_names(), ", ")}" }
+                }
+                o.theme = .Some(value)
+            }
+            "--boot" => o.boot = match value {
+                "glitch" => .Some(.Glitch)
+                "still" => .Some(.Still)
+                "off" => .Some(.Off)
+                _ => fail BadOption { message: "--boot takes glitch, still or off" }
+            }
+            "--screenshot" => o.screenshot = .Some(value)
+            "--shot-ms" => o.shot_ms = try { std.num.parse_u64(value)? } catch {
+                std.Malformed { .. } => fail BadOption { message: "--shot-ms needs a whole number" }
+                std.Overflow { .. } => fail BadOption { message: "--shot-ms is too large" }
+            }
+            "--type" => o.typed = value
+            _ => fail BadOption { message: "unknown option `${args[i]}`" }
+        }
+        i += 2
+    }
+    o
+}
+
+@derive(Eq, Show)
+pub struct BadOption { pub message: str }

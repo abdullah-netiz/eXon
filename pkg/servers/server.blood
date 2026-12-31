@@ -1,0 +1,210 @@
+/// A saved server, and the file they live in.
+///
+/// ```toml
+/// [web01]
+/// address = "me@10.0.0.5:2222"
+/// key = "~/.ssh/work"
+/// through = "bastion"
+/// about = "Shop front end"
+/// ```
+///
+/// One bad entry never takes the others down.
+namespace exon.servers
+
+@derive(Eq, Show)
+pub struct Server {
+    pub name: str
+    pub address: Address
+    /// A private key file, for `ssh -i`. Never its contents.
+    pub key: str
+    /// Another saved server, or an address, to go through.
+    pub through: str
+    pub about: str
+    /// Whether EXON may look if it is up.
+    pub check: bool
+    /// From `~/.ssh/config`, which EXON only reads.
+    pub from_ssh_config: bool
+}
+
+@derive(Eq, Show)
+pub struct Problem {
+    pub name: str
+    pub message: str
+}
+
+pub struct Book {
+    pub servers: Vec<Server>
+    pub problems: Vec<Problem>
+}
+
+priv const MAX_NAME: u64 = 48
+
+pub fn name_problem(name: str) -> Option<str> {
+    if name.is_empty() || name.len() > MAX_NAME { return .Some("a name needs 1 to 48 characters") }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+        if !letter && (i == 0 || !(c == '-' || c == '_' || c == '.')) { return .Some("a name uses letters, digits, - _ and . and starts with a letter or digit") }
+    }
+    .None
+}
+
+pub fn Server.new(name: str, address: Address) -> Server fails { Refused } {
+    if name_problem(name) is .Some(message) { fail Refused { message } }
+    address.check()?
+    Server { name: name.clone(), address: address.clone(), key: "", through: "", about: "", check: true, from_ssh_config: false }
+}
+
+/// A name to suggest: the first part of the host, or the whole of an IP address with dashes.
+pub fn suggest_name(a: Address) -> str {
+    let numeric = true
+    for i in 0..a.host.len() { if !(a.host.byte(i) >= '0' && a.host.byte(i) <= '9' || a.host.byte(i) == '.' || a.host.byte(i) == ':') { numeric = false } }
+    let first = if numeric || a.host.contains(":") { "server-${a.host.replace(".", "-").replace(":", "-")}" } else { a.host.split(".")[0].clone() }
+    if name_problem(first) is .None { first } else { "server" }
+}
+
+pub fn Book.find(b: Book, name: str) -> Option<Server> {
+    for s in b.servers { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+pub fn parse(text: str) -> Book {
+    let book = Book { servers: [], problems: [] }
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, msg, .. } => {
+            book.problems.push(Problem { name: "", message: "line $line: $msg" })
+            return book
+        }
+    }
+    let .Table(entries) = doc else { return book }
+    for e in entries {
+        try { book.servers.push(read_server(e.key, e.value)?) } catch {
+            Refused { message } => book.problems.push(Problem { name: e.key.clone(), message })
+        }
+    }
+    book
+}
+
+priv fn read_server(name: str, value: toml.Value) -> Server fails { Refused } {
+    let .Table(fields) = value else { fail Refused { message: "expected a [$name] section" } }
+    let .Some(written) = value.get_str("address") else { fail Refused { message: "it needs address = \"user@host\"" } }
+    let s = Server.new(name, Address.parse(written)?)?
+    for f in fields {
+        match f.key {
+            "address" => {}
+            "key" => s.key = text_of(f)?
+            "through" => s.through = text_of(f)?
+            "about" => s.about = text_of(f)?
+            "check" => {
+                let .Bool(b) = f.value else { fail Refused { message: "`check` must be true or false" } }
+                s.check = b
+            }
+            _ => fail Refused { message: "unknown setting `${f.key}`" }
+        }
+    }
+    s.check_details()?
+    s
+}
+
+/// Refuses a key or a stop on the way that `ssh` would misread.
+pub fn Server.check_details(s: Server) fails { Refused } {
+    if s.key.starts_with("-") { fail Refused { message: "the key can't start with a dash" } }
+    if s.key.contains("-----BEGIN") || s.key.contains("\n") { fail Refused { message: "`key` is the path of a key file, not the key itself" } }
+    if !s.through.is_empty() { let _ = Address.parse(s.through)? }
+    if s.through == s.name { fail Refused { message: "it can't go through itself" } }
+}
+
+priv fn text_of(f: toml.Entry) -> str fails { Refused } {
+    let .Str(s) = f.value else { fail Refused { message: "`${f.key}` must be text in quotes" } }
+    s.clone()
+}
+
+/// The arguments for `ssh`. `home` stands in for `~` in the key's path, which no shell will see.
+pub fn Server.ssh_args(s: Server, all: Vec<Server>, home: str) -> Vec<str> {
+    if s.from_ssh_config { return ["--", s.name.clone()] }
+    let args: Vec<str> = []
+    if s.address.port is .Some(p) {
+        args.push("-p")
+        args.push("$p")
+    }
+    if !s.key.is_empty() {
+        args.push("-i")
+        args.push(if s.key.starts_with("~/") { "$home/${s.key[2..s.key.len()]}" } else { s.key.clone() })
+    }
+    if !s.through.is_empty() {
+        let stop = s.through.clone()
+        for other in all { if other.name == s.through && !other.from_ssh_config { stop = other.address.text() } }
+        args.push("-J")
+        args.push(stop)
+    }
+    // Nothing after this can be read as an option.
+    args.push("--")
+    args.push(s.address.target())
+    args
+}
+
+/// Adds or replaces one server, leaving every other line and comment as it was.
+pub fn upsert(text: str, s: Server) -> str fails { toml.EditError } {
+    let out = remove(text, s.name)?.trim()
+    if out.is_empty() { out = HEADER.trim() }
+    out.push("\n\n")
+    out.push(render(s))
+    out
+}
+
+pub fn remove(text: str, name: str) -> str fails { toml.EditError } {
+    toml.delete_path_with(text, toml.format_toml_string(name), true, toml.Spec.V1_1)?
+}
+
+pub const HEADER: str = """
+# Your servers. EXON connects with your system's ssh, which asks for any password itself: never
+# write one here.
+#
+# address = "user@host:port"    user and port are optional
+# key = "~/.ssh/work"           a key file to use
+# through = "bastion"           another server here, or an address, to go through
+# about = "what it is for"
+# check = false                 don't look whether it is up
+"""
+
+pub fn render(s: Server) -> str {
+    let name = if s.name.contains(".") { toml.format_toml_string(s.name) } else { s.name }
+    let out = "[$name]\naddress = ${toml.format_toml_string(s.address.text())}\n"
+    if !s.key.is_empty() { out.push("key = ${toml.format_toml_string(s.key)}\n") }
+    if !s.through.is_empty() { out.push("through = ${toml.format_toml_string(s.through)}\n") }
+    if !s.about.is_empty() { out.push("about = ${toml.format_toml_string(s.about)}\n") }
+    if !s.check { out.push("check = false\n") }
+    out
+}
+
+/// The hosts that `~/.ssh/config` names, for the list. Patterns such as `*.example.com` are rules,
+/// not servers. Files it includes are not followed.
+pub fn read_ssh_config(text: str) -> Vec<Server> {
+    let out: Vec<Server> = []
+    for line in text.lines() {
+        let words = [w.clone() for w in line.trim().replace("=", " ").replace("\t", " ").split(" ") if !w.is_empty()]
+        if words.len() < 2 || std.text.ascii_lower_str(words[0]) != "host" { continue }
+        for i in 1..words.len() {
+            let name = words[i].replace("\"", "")
+            if name_problem(name) is .Some(_) { continue }
+            let known = false
+            for s in out { if s.name == name { known = true } }
+            if known { continue }
+            out.push(Server {
+                name: name.clone(), address: Address { user: "", host: name, port: .None }, key: "", through: "", about: "~/.ssh/config", check: false, from_ssh_config: true
+            })
+        }
+    }
+    out
+}
+
+/// Saved servers first; one from `~/.ssh/config` with the same name is left out.
+pub fn together(saved: Vec<Server>, configured: Vec<Server>) -> Vec<Server> {
+    let out = saved.clone()
+    for c in configured {
+        let known = false
+        for s in saved { if s.name == c.name { known = true } }
+        if !known { out.push(c.clone()) }
+    }
+    out
+}

@@ -1,0 +1,123 @@
+/// A palette is grown from one accent color, so panels, shell text and the programs running in a
+/// pane all belong to the same family. Interface code reads roles (`text_dim`, `border`), never
+/// raw colors.
+namespace exon.theme
+
+pub struct Palette {
+    pub name: str
+    pub bg: Rgb
+    pub surface: Rgb
+    pub surface_high: Rgb
+    pub border: Rgb
+    pub border_active: Rgb
+    pub text: Rgb
+    pub text_dim: Rgb
+    pub text_faint: Rgb
+    pub accent: Rgb
+    pub ok: Rgb
+    pub warn: Rgb
+    pub danger: Rgb
+    pub ansi: [Rgb; 16]
+}
+
+/// What the theme sliders control.
+@derive(Copy, Eq, Show)
+pub struct Tuning {
+    pub saturation: f32 = 1.0
+    pub lightness: f32 = 0.0
+    /// How far the 16 shell colors lean toward the accent: 0 keeps plain hues, 1 is one color.
+    pub unify: f32 = 0.35
+}
+
+/// Accent and background of each built-in theme, in menu order. The first is the default.
+priv const BUILTINS: [(str, u32, u32); 6] = [
+    ("amber", 0xFF9F2E, 0x070605),
+    ("copper", 0xD9784A, 0x070707),
+    ("green", 0x4DF08A, 0x040705),
+    ("cyan", 0x3FDCF0, 0x04070A),
+    ("magenta", 0xFF5CC8, 0x090509),
+    ("mono", 0xD8D8D8, 0x070707),
+]
+
+/// Hues for ANSI 1..=6 (red, green, yellow, blue, magenta, cyan) before they lean to the accent.
+priv const ANSI_NORMAL: [u32; 6] = [0xFF5148, 0x7CCB5A, 0xF5BE41, 0x6FA3E8, 0xD982C4, 0x62C7BF]
+
+/// WCAG AA for body text, and its lower bound for large or incidental text.
+pub const MIN_TEXT_CONTRAST: f32 = 4.5
+pub const MIN_FAINT_CONTRAST: f32 = 3.0
+
+pub fn builtin_names() -> Vec<str> { [entry.0.clone() for entry in BUILTINS] }
+
+pub fn Palette.default() -> Palette { build("amber", Rgb.hex(0xFF9F2E), Rgb.hex(0x070605), Tuning {}) }
+
+/// Everything a person can choose about color.
+@derive(Eq, Show)
+pub struct Colors {
+    pub theme: str = "amber"
+    /// Used in place of the theme's own.
+    pub accent: Option<Rgb> = .None
+    pub background: Option<Rgb> = .None
+    pub tuning: Tuning = Tuning {}
+}
+
+/// An unknown theme name falls back to the default, so there is always something to draw with.
+pub fn Colors.palette(c: Colors) -> Palette {
+    let at: u64 = 0
+    for i in 0..BUILTINS.len() { if BUILTINS[i].0 == c.theme { at = i } }
+    build(BUILTINS[at].0, c.accent ?? Rgb.hex(BUILTINS[at].1), c.background ?? Rgb.hex(BUILTINS[at].2), c.tuning)
+}
+
+/// Finds a built-in theme by its exact name.
+pub fn Palette.builtin(name: str, tuning: Tuning) -> Option<Palette> {
+    if !builtin_names().contains(name) { return .None }
+    .Some(Colors { theme: name.clone(), tuning }.palette())
+}
+
+/// Grows a full palette from an accent and a background.
+pub fn build(name: str, accent: Rgb, bg: Rgb, tuning: Tuning) -> Palette {
+    let tuned = accent.adjust(tuning.saturation, tuning.lightness)
+    let white = Rgb.hex(0xFFFFFF)
+    let red = lean(ANSI_NORMAL[0], tuned, tuning)
+    let green = lean(ANSI_NORMAL[1], tuned, tuning)
+    let yellow = lean(ANSI_NORMAL[2], tuned, tuning)
+    let blue = lean(ANSI_NORMAL[3], tuned, tuning)
+    let magenta = lean(ANSI_NORMAL[4], tuned, tuning)
+    let cyan = lean(ANSI_NORMAL[5], tuned, tuning)
+    let text = tuned.mix(white, 0.18)
+    Palette {
+        name: name.clone()
+        bg
+        surface: bg.mix(tuned, 0.05)
+        surface_high: bg.mix(tuned, 0.14)
+        border: bg.mix(tuned, 0.38)
+        border_active: tuned
+        text
+        text_dim: readable(bg, tuned, 0.68, MIN_TEXT_CONTRAST)
+        text_faint: readable(bg, tuned, 0.46, MIN_FAINT_CONTRAST)
+        accent: tuned
+        ok: green
+        warn: yellow
+        danger: red
+        ansi: [
+            bg.mix(tuned, 0.16), red, green, yellow, blue, magenta, cyan, text.mix(white, 0.25),
+            readable(bg, tuned, 0.55, MIN_FAINT_CONTRAST),
+            red.mix(white, 0.28), green.mix(white, 0.28), yellow.mix(white, 0.28),
+            blue.mix(white, 0.28), magenta.mix(white, 0.28), cyan.mix(white, 0.28),
+            text.mix(white, 0.65),
+        ]
+    }
+}
+
+priv fn lean(base: u32, accent: Rgb, tuning: Tuning) -> Rgb {
+    Rgb.hex(base).adjust(tuning.saturation, tuning.lightness).mix(accent, tuning.unify)
+}
+
+/// Mixes `bg` toward `ink` starting at `t`, going further until the result reaches `min` contrast.
+/// An ink that cannot reach it is used as is, so a poor custom accent degrades instead of failing.
+priv fn readable(bg: Rgb, ink: Rgb, t: f32, min: f32) -> Rgb {
+    loop (k: f32 = t) {
+        let c = bg.mix(ink, k)
+        if k >= 1.0 || c.contrast(bg) >= min { break c }
+        continue(k + 0.02)
+    }
+}

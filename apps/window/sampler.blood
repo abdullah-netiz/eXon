@@ -1,0 +1,229 @@
+/// Reads the system once a second on its own thread, so a slow disk never delays typing.
+///
+/// EXON may stay open all day, so this does as little as it can: it wakes the window once a second,
+/// right after the clock changes, and not at all while no reading is on screen.
+namespace exon.window
+
+priv const SAMPLE_NS: u64 = 1_000_000_000
+/// Lands just after the second, so one redraw shows the new time and the new readings.
+priv const AFTER_TICK_NS: u64 = 5_000_000
+/// Reading every process is most of the cost, so it happens this many samples apart.
+priv const PROCESS_EVERY: u64 = 3
+priv const SHOWN_PROCESSES: u64 = 24
+
+pub struct BusyProcess {
+    pub name: str
+    /// Share of one core, as `top` shows it.
+    pub cpu: f32
+}
+
+/// Every reading is optional: what the system doesn't offer is shown as unavailable.
+pub struct Vitals {
+    pub cpu: Option<f32> = .None
+    pub cpu_history: exon.telemetry.History
+    pub memory: Option<exon.telemetry.Memory> = .None
+    pub uptime: Option<u64> = .None
+    pub interface: Option<str> = .None
+    pub traffic: Option<exon.telemetry.Traffic> = .None
+    pub inbound_history: exon.telemetry.History
+    pub outbound_history: exon.telemetry.History
+    pub disk: Option<exon.telemetry.Traffic> = .None
+    pub processes: Vec<BusyProcess>
+    pub process_count: u64 = 0
+}
+
+pub fn Vitals.empty() -> Vitals {
+    Vitals {
+        cpu_history: exon.telemetry.History.new(), inbound_history: exon.telemetry.History.new()
+        outbound_history: exon.telemetry.History.new(), processes: []
+    }
+}
+
+/// The totals from the previous reading, which rates are measured against.
+priv struct Sampler {
+    priv at_ns: u64
+    priv cpu: Option<exon.telemetry.CpuTicks>
+    priv traffic: Option<exon.telemetry.Traffic>
+    priv disk: Option<exon.telemetry.Traffic>
+    priv ticks: Map<u64, u64>
+    /// The whole machine's ticks when `ticks` was read.
+    priv machine_ticks: u64
+    priv cores: u64
+}
+
+priv fn Sampler.new() -> Sampler {
+    Sampler { at_ns: 0, cpu: .None, traffic: .None, disk: .None, ticks: Map.new(), machine_ticks: 0, cores: 1 }
+}
+
+/// `processes` says whether to read every process too.
+priv fn Sampler.sample(mut s: Sampler, mut v: Vitals, now_ns: u64, processes: bool) needs { std.sys.Fs } {
+    let since = if s.at_ns > 0 && now_ns > s.at_ns { now_ns - s.at_ns } else { 0 }
+    s.at_ns = now_ns
+    v.uptime = exon.telemetry.parse_uptime(read_text("/proc/uptime") ?? "")
+    v.memory = exon.telemetry.parse_memory(read_text("/proc/meminfo") ?? "")
+
+    let stat = read_text("/proc/stat") ?? ""
+    let cores: u64 = 0
+    for line in stat.lines() { if line.starts_with("cpu") && !line.starts_with("cpu ") { cores += 1 } }
+    s.cores = std.num.max(cores, 1)
+    let cpu = exon.telemetry.parse_cpu(stat)
+    if s.cpu is .Some(before) && cpu is .Some(now) {
+        let usage = exon.telemetry.cpu_usage(before, now)
+        v.cpu = .Some(usage)
+        v.cpu_history.push(usage)
+    }
+    s.cpu = cpu
+
+    let interface = exon.telemetry.parse_default_interface(read_text("/proc/net/route") ?? "")
+    // Totals from another interface would show up as a huge burst.
+    if interface != v.interface { s.traffic = .None }
+    let traffic: Option<exon.telemetry.Traffic> = .None
+    if interface is .Some(name) { traffic = exon.telemetry.parse_traffic(read_text("/proc/net/dev") ?? "", name) }
+    v.interface = interface
+    v.traffic = rate(s.traffic, traffic, since)
+    if v.traffic is .Some(t) {
+        v.inbound_history.push(t.inbound.to_f32())
+        v.outbound_history.push(t.outbound.to_f32())
+    }
+    s.traffic = traffic
+
+    let disk = exon.telemetry.parse_disks(read_text("/proc/diskstats") ?? "")
+    v.disk = rate(s.disk, disk, since)
+    s.disk = disk
+    if processes && cpu is .Some(now) { s.sample_processes(mut v, now.total) }
+}
+
+priv fn Sampler.sample_processes(mut s: Sampler, mut v: Vitals, machine_total: u64) needs { std.sys.Fs } {
+    let machine_ticks = if s.machine_ticks > 0 { machine_total.saturating_sub(s.machine_ticks) } else { 0 }
+    s.machine_ticks = machine_total
+    let entries = try { std.sys.Fs.list("/proc")? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+    let ticks: Map<u64, u64> = Map.new()
+    let busy: Vec<BusyProcess> = []
+    let count: u64 = 0
+    for e in entries {
+        if e.name.is_empty() || e.name.byte(0) < '0' || e.name.byte(0) > '9' { continue }
+        // A process may end between the listing and this read.
+        let .Some(p) = exon.telemetry.parse_process(read_text("/proc/${e.name}/stat") ?? "") else { continue }
+        count += 1
+        if s.ticks.lookup(p.pid) is .Some(before) && p.ticks > before && machine_ticks > 0 {
+            let cpu = (p.ticks - before).to_f32() * s.cores.to_f32() / machine_ticks.to_f32()
+            busy.push(BusyProcess { name: p.name.clone(), cpu })
+        }
+        ticks.insert(p.pid, p.ticks)
+    }
+    busy.sort_by { a, b => if a.cpu > b.cpu { Ordering.Less } else if a.cpu < b.cpu { Ordering.Greater } else { a.name.cmp(b.name) } }
+    busy.truncate(SHOWN_PROCESSES)
+    s.ticks = move ticks
+    v.processes = move busy
+    v.process_count = count
+}
+
+/// Bytes per second between two totals. A total that went down means the counter restarted.
+priv fn rate(before: Option<exon.telemetry.Traffic>, now: Option<exon.telemetry.Traffic>, since_ns: u64) -> Option<exon.telemetry.Traffic> {
+    let .Some(b) = before else { return .None }
+    let .Some(n) = now else { return .None }
+    if since_ns == 0 || n.inbound < b.inbound || n.outbound < b.outbound { return .None }
+    let seconds = since_ns.to_f64() / 1_000_000_000.0
+    .Some(exon.telemetry.Traffic {
+        inbound: ((n.inbound - b.inbound).to_f64() / seconds).to_u64()
+        outbound: ((n.outbound - b.outbound).to_f64() / seconds).to_u64()
+    })
+}
+
+/// The file's text, or `.None` when the system doesn't offer it.
+priv fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+}
+
+/// What the sampler hands to the window.
+pub struct Snapshot {
+    pub vitals: Vitals
+    /// How to call each keyword. Read with the vitals, so `exon key add` in a pane shows up here
+    /// within a second.
+    pub keywords: Vec<str>
+    pub servers: Vec<exon.servers.Server>
+}
+
+/// Between the sampler and the window. `latest` holds at most one reading: a window that falls
+/// behind sees the newest, never a backlog.
+pub struct Feed {
+    pub latest: Vec<Snapshot>
+    /// The settings file's text after it changed; at most one.
+    pub settings: Vec<str>
+    /// Set by the window: whether any reading is on screen.
+    pub watched: bool
+}
+
+/// The files a person edits, looked at once a second.
+pub struct Files {
+    pub keywords: str
+    pub servers: str
+    pub ssh_config: str
+    pub settings: str
+    /// What the settings file held when the window read it.
+    pub settings_text: str
+}
+
+/// An editor may be halfway through writing, so a new text counts once it stays the same this long.
+priv const STILL_NS: u64 = 40_000_000
+
+/// Publishes a reading every second until `stop` is set, and the settings file whenever it changes.
+priv fn sampler_worker(move feed: std.sync.Shared<std.sync.Mutex<Feed>>, stop: view std.sync.WaitFlag, host: u64, files: Files, parent_tid: u64)
+    needs { std.sys.Fs, std.sys.Clock, UiWake }
+{
+    // On a machine with too few threads this would run in the window's own thread and never return.
+    if std.perf.thread_id() == parent_tid {
+        std.sync.Shared.release_mutex(move feed)
+        return
+    }
+    let sampler = Sampler.new()
+    let vitals = Vitals.empty()
+    let book = ""
+    let keywords: Vec<str> = []
+    let round: u64 = 0
+    let was_watched = true
+    let known = files.settings_text.clone()
+    while !stop.is_set() {
+        let written = read_text(files.settings) ?? ""
+        if written != known && !stop.wait_timeout(STILL_NS) && (read_text(files.settings) ?? "") == written {
+            known = written.clone()
+            std.sync.Shared.with_mutex(feed) { mut f =>
+                f.settings.clear()
+                f.settings.push(move written)
+            }
+            let _ = wake_ui(host)
+        }
+        let watched = std.sync.Shared.with_mutex<Feed, bool>(feed, |mut f: Feed| -> bool { f.watched })
+        // While hidden, only the graphs keep their history. Coming back, everything is read at once.
+        let full = watched && (round % PROCESS_EVERY == 0 || !was_watched)
+        sampler.sample(mut vitals, std.sys.Clock.now(), full)
+        if watched {
+            let text = read_text(files.keywords) ?? ""
+            if text != book {
+                keywords = [k.usage() for k in exon.keywords.parse(text).keywords]
+                book = text
+            }
+            let copy = Snapshot { vitals: vitals.clone(), keywords: keywords.clone(), servers: read_servers(files).0 }
+            std.sync.Shared.with_mutex(feed) { mut f =>
+                f.latest.clear()
+                f.latest.push(move copy)
+            }
+            let _ = wake_ui(host)
+        }
+        was_watched = watched
+        round += 1
+        let _ = stop.wait_timeout(until_next_second(std.sys.Clock.wall().ns))
+    }
+    std.sync.Shared.release_mutex(move feed)
+}
+
+/// How long to sleep so as to wake just after the clock's next second.
+priv fn until_next_second(wall_ns: i64) -> u64 {
+    let second = SAMPLE_NS.to_i64()
+    // Twice, because the remainder of a time before 1970 is negative.
+    let into = (wall_ns % second + second) % second
+    SAMPLE_NS - into.to_u64() + AFTER_TICK_NS
+}

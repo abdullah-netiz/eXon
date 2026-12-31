@@ -1,0 +1,81 @@
+namespace exon.keywords
+
+priv fn problem_of(text: str) -> str {
+    let b = parse(text)
+    if b.problems.len() == 1 { b.problems[0].message.clone() } else { "${b.problems.len()} problems" }
+}
+
+test "a file gives keywords in order with their parameters" {
+    let b = parse("[one]\nsteps = ['ls {dir=.}']\n[two]\nabout = 'x'\nconfirm = true\nsteps = ['a {t}', 'b {t}']\n")
+    assert b.problems.len() == 0
+    assert b.keywords.len() == 2
+    assert b.keywords[0].usage() == "one [dir=.]"
+    assert b.keywords[1].usage() == "two <t>"
+    assert b.keywords[1].rules.confirm
+    assert b.keywords[1].steps[1].script == "b \"$${1}\""
+}
+
+test "one bad keyword leaves the others working" {
+    let b = parse("[good]\nsteps = ['ls']\n[Bad]\nsteps = ['ls']\n[empty]\nsteps = []\n")
+    assert b.keywords.len() == 1
+    assert b.problems.len() == 2
+    assert b.problems[0].name == "Bad"
+}
+
+test "a misspelled setting is reported, not ignored" {
+    assert problem_of("[x]\nconfrim = true\nsteps = ['ls']\n") == "unknown setting `confrim`"
+    assert problem_of("[x]\nconfirm = 'yes'\nsteps = ['ls']\n") == "`confirm` must be true or false"
+    assert problem_of("[x]\nsteps = 'ls'\n") == "`steps` must be a list of commands"
+}
+
+test "broken TOML names the line" {
+    assert problem_of("[x]\nsteps = [\n").starts_with("line ")
+}
+
+test "shell words can't be keywords" {
+    for bad in ["cd", "exon", "", "9lives", "Upper", "a b", "a/b", "-x"] { assert name_problem(bad) is .Some(_) }
+    for good in ["recon", "gear-5", "one_piece"] { assert name_problem(good) is .None }
+}
+
+test "adding, replacing and removing keep other lines and comments" {
+    let file = "# mine\n[one]\nsteps = ['ls'] # keep me\n"
+    let two = Keyword.new("two", "say \"hi\"", ["echo {name}", "  "], Rules { confirm: true })?
+    let added = upsert(file, two)?
+    assert added.contains("# mine") && added.contains("# keep me")
+    let b = parse(added)
+    assert b.problems.len() == 0 && b.keywords.len() == 2
+    let .Some(got) = b.find("two") else { fail NotFound {} }
+    assert got.about == "say \"hi\"" && got.rules.confirm && got.steps.len() == 1
+
+    let changed = upsert(added, Keyword.new("two", "", ["pwd"], Rules {})?)?
+    let .Some(now) = parse(changed).find("two") else { fail NotFound {} }
+    assert now.steps[0].text == "pwd" && !now.rules.confirm
+
+    let gone = remove(changed, "two")?
+    assert parse(gone).find("two") is .None
+    assert gone.contains("# keep me")
+}
+
+test "every starter keyword is valid" {
+    let b = parse(STARTER)
+    assert b.problems.len() == 0
+    assert b.keywords.len() == 15
+    for k in b.keywords { assert !k.about.is_empty() }
+}
+
+test "starter keywords that change something ask first" {
+    let b = parse(STARTER)
+    for name in ["byakugan", "kamehameha", "omaewa", "plusultra", "zawarudo"] {
+        let .Some(k) = b.find(name) else { fail NotFound {} }
+        assert k.rules.confirm
+    }
+}
+
+test "adding the starter set never replaces your own keyword" {
+    let mine = "[scouter]\nsteps = ['htop']\n"
+    let merged = parse(with_starter(mine)?)
+    assert merged.problems.len() == 0
+    assert merged.keywords.len() == 15
+    let .Some(k) = merged.find("scouter") else { fail NotFound {} }
+    assert k.steps[0].text == "htop"
+}

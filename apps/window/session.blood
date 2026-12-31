@@ -1,0 +1,143 @@
+/// Remembers tabs, splits and folders, so EXON comes back as it was after a restart.
+///
+/// Only the arrangement is kept. Programs can't survive a restart, and what they printed is not
+/// written to disk, because it may hold secrets.
+namespace exon.window
+
+priv const SESSION_VERSION: u64 = 1
+priv const MAX_TABS: u64 = 32
+priv const REMEMBER_NS: u64 = 1_000_000_000
+
+/// One entry of `exon.layout.Tree`, in the same order.
+@derive(std.Json, Eq, Show)
+pub struct SavedNode {
+    /// "pane", "across" or "down".
+    pub kind: str
+    pub share: f64
+    pub cwd: str
+    /// The saved server this pane was connected to. Missing in files from before servers.
+    pub server: Option<str>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SavedTab {
+    /// Which pane had the keyboard, counted in reading order.
+    pub focused: u64
+    pub nodes: Vec<SavedNode>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Session {
+    pub version: u64
+    pub active: u64
+    pub tabs: Vec<SavedTab>
+}
+
+/// Popped-out terminals are saved as tabs, after the others.
+pub fn Frame.session(f: Frame) -> Session {
+    let tabs = [f.saved_tab(t.tree) for t in f.tabs]
+    for p in f.panes {
+        let in_tab = false
+        for t in f.tabs { if t.tree.contains(p.id) { in_tab = true } }
+        if !in_tab { tabs.push(f.saved_tab(exon.layout.Tree.new(p.id))) }
+    }
+    Session { version: SESSION_VERSION, active: f.active, tabs }
+}
+
+priv fn Frame.saved_tab(f: Frame, tree: exon.layout.Tree) -> SavedTab {
+    let nodes: Vec<SavedNode> = []
+    let focused: u64 = 0
+    let seen: u64 = 0
+    for node in tree.nodes() {
+        match node {
+            .Split { axis, share } => nodes.push(SavedNode { kind: if axis is .Across { "across" } else { "down" }, share: share.to_f64(), cwd: "", server: .None })
+            .Pane(id) => {
+                if id == tree.focused { focused = seen }
+                seen += 1
+                let node = SavedNode { kind: "pane", share: 0.0, cwd: "", server: .None }
+                if f.pane_index(id) is .Some(i) {
+                    node.cwd = f.panes[i].cwd.clone()
+                    if f.panes[i].launch is .Server(name) { node.server = .Some(name.clone()) }
+                }
+                nodes.push(move node)
+            }
+        }
+    }
+    SavedTab { focused, nodes }
+}
+
+/// `.None` for anything EXON didn't write in this version: it then starts fresh.
+pub fn read_session(text: str) -> Option<Session> {
+    let s = try { std.json.decode<Session>(text)? } catch { std.json.Bad { .. } => return .None }
+    if s.version != SESSION_VERSION { return .None }
+    s.tabs.truncate(MAX_TABS)
+    .Some(s)
+}
+
+/// The tab's tree with panes numbered from `first`, or `.None` if the file was damaged.
+pub fn SavedTab.tree(t: SavedTab, first: u64) -> Option<exon.layout.Tree> {
+    let nodes: Vec<exon.layout.Node> = []
+    let id = first
+    for n in t.nodes {
+        match n.kind {
+            "pane" => {
+                nodes.push(.Pane { id })
+                id += 1
+            }
+            "across" => nodes.push(.Split { axis: .Across, share: n.share.to_f32() })
+            "down" => nodes.push(.Split { axis: .Down, share: n.share.to_f32() })
+            _ => return .None
+        }
+    }
+    exon.layout.Tree.from_nodes(nodes, first.saturating_add(t.focused))
+}
+
+/// Opens the remembered tabs. A shell that won't start only costs its own pane.
+priv fn restore(mut app: App, shells: view Shells, s: Session, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    for tab in s.tabs {
+        let .Some(tree) = tab.tree(app.next_id) else { continue }
+        let saved = [n.clone() for n in tab.nodes if n.kind == "pane"]
+        let ids = tree.panes()
+        let left = ids.len()
+        let places = tree.place(app.frame.workspace(), SPLIT_GAP).panes
+        for i in 0..ids.len() {
+            let place = inside(places[i].rect)
+            if saved[i].server is .Some(name) {
+                add_waiting_pane(mut app, ids[i], name, place, now)
+            } else if !start_pane(mut app, shells, ids[i], saved[i].cwd, place, .Shell) {
+                left -= 1
+                let _ = tree.remove(ids[i])
+            }
+        }
+        if left > 0 { add_tab(mut app, move tree) }
+    }
+    if app.frame.tabs.is_empty() { return }
+    app.frame.active = std.num.min(s.active, app.frame.tabs.len() - 1)
+    sync_layout(mut app, shells, now)
+}
+
+/// Where the session is kept while this window owns it.
+priv struct Keeper {
+    path: str
+    /// What the file holds, so an unchanged arrangement is never written again.
+    text: str
+    saved_ns: u64
+}
+
+/// Writes the arrangement if it changed. `closing` skips the pause that keeps a busy moment, such
+/// as dragging a divider, to one write a second.
+priv fn remember(mut app: App, now: u64, closing: bool) needs { std.sys.Fs, std.Log } {
+    if !app.remember && !closing { return }
+    if app.keeper is .Some(k) {
+        if !closing && now - std.num.min(k.saved_ns, now) < REMEMBER_NS { return }
+        let text = std.json.encode(app.frame.session())
+        app.remember = false
+        if text == k.text { return }
+        try { std.sys.Fs.write_atomic(k.path, std.bytes.of_str(text).view_of())? } catch { e => report_io("could not remember your tabs", e) }
+        app.keeper = .Some(Keeper { path: k.path.clone(), text, saved_ns: now })
+    } else {
+        app.remember = false
+    }
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=EXON
+GenericName=Terminal
+Comment=Terminal with a live system interface
+Exec="@BIN@/exon-window" --resume
+Icon=exon
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=shell;prompt;command;terminal;
+StartupWMClass=exon

@@ -1,0 +1,76 @@
+namespace exon.servers
+
+priv fn at(user: str, host: str, port: Option<u64>) -> Address { Address { user: user.clone(), host: host.clone(), port } }
+
+test "addresses are read as people write them" {
+    assert Address.parse("web01")? == at("", "web01", .None)
+    assert Address.parse(" me@10.0.0.5:2222 ")? == at("me", "10.0.0.5", .Some(2222))
+    assert Address.parse("ssh://me@host.example/")? == at("me", "host.example", .None)
+    assert Address.parse("2001:db8::1")? == at("", "2001:db8::1", .None)
+    assert Address.parse("me@[2001:db8::1]:22")? == at("me", "2001:db8::1", .Some(22))
+    // Some providers have user names with an @ in them; the last one counts, and is then refused.
+    for text in ["web01", "me@10.0.0.5:2222", "me@[2001:db8::1]:2200", "host:1"] { assert Address.parse(text)?.text() == text }
+    assert Address.parse("me@host:22")?.text() == "me@host"
+}
+
+test "nothing that ssh could take for an option gets through" {
+    for bad in ["", "@host", "me@", "-oProxyCommand=id", "me@-oProxyCommand=id", "-l@host", "host name", "host;id", "host:0", "host:70000", "host:ssh", "[::1", "[::1]x", "$(id)", "a`b`", "me@ho'st"] {
+        let refused = try { let _ = Address.parse(bad)?; false } catch { Refused { message } => !message.is_empty() }
+        assert refused
+    }
+    for bad in ["[a]\naddress = \"h\"\nkey = \"-oProxyCommand=id\"", "[a]\naddress = \"h\"\nthrough = \"-oProxyCommand=id\"", "[\"-x\"]\naddress = \"h\""] {
+        assert parse(bad).servers.is_empty() && parse(bad).problems.len() == 1
+    }
+}
+
+test "servers are read and one mistake leaves the others" {
+    let b = parse("[web01]\naddress = \"me@10.0.0.5:2222\"\nkey = \"~/.ssh/work\"\nthrough = \"gate\"\nabout = \"Shop\"\n\n[gate]\naddress = \"gate.example\"\ncheck = false\n\n[bad]\nhost = \"x\"\n\n[worse]\naddress = \"h\"\npassword = \"x\"\n")
+    assert [s.name.clone() for s in b.servers] == ["web01", "gate"]
+    assert b.problems == [Problem { name: "bad", message: "it needs address = \"user@host\"" }, Problem { name: "worse", message: "unknown setting `password`" }]
+    assert !b.servers[1].check && b.servers[0].check
+    assert parse("[a\n").problems.len() == 1
+}
+
+test "ssh gets each value as its own argument" {
+    let b = parse("[web01]\naddress = \"me@10.0.0.5:2222\"\nkey = \"~/.ssh/work\"\nthrough = \"gate\"\n[gate]\naddress = \"you@gate.example:2200\"\n[plain]\naddress = \"host\"\n[far]\naddress = \"host\"\nthrough = \"me@else\"\n")
+    assert b.servers[0].ssh_args(b.servers, "/home/me") == ["-p", "2222", "-i", "/home/me/.ssh/work", "-J", "you@gate.example:2200", "--", "me@10.0.0.5"]
+    assert b.servers[2].ssh_args(b.servers, "/home/me") == ["--", "host"]
+    assert b.servers[3].ssh_args(b.servers, "/home/me") == ["-J", "me@else", "--", "host"]
+}
+
+test "a private key pasted into the file is refused" {
+    let b = parse("[a]\naddress = \"h\"\nkey = \"-----BEGIN OPENSSH PRIVATE KEY-----\"\n")
+    assert b.servers.is_empty()
+    let c = parse("[a]\naddress = \"h\"\nkey = \"x-----BEGIN\"\n")
+    assert c.problems[0].message.contains("not the key itself")
+}
+
+test "saving keeps the person's own lines and can be read back" {
+    let s = Server { key: "~/.ssh/id", through: "gate", about: "Say \"hi\"", check: false, ..Server.new("web.01", Address.parse("me@host:23")?)? }
+    let mine = "# mine\n[old]\naddress = \"old\" # still here\n"
+    let text = upsert(mine, s)?
+    assert text.contains("# mine") && text.contains("# still here") && parse(text).problems.is_empty()
+    assert parse(text).find("web.01") == .Some(s.clone())
+    let moved = Server { address: Address.parse("new")?, ..s.clone() }
+    let again = upsert(text, moved)?
+    assert parse(again).servers.len() == 2 && (parse(again).find("web.01") ?? s).address.host == "new"
+    let less = remove(again, "web.01")?
+    assert parse(less).servers.len() == 1 && less.contains("# mine")
+    assert upsert("", s)?.starts_with("# Your servers.")
+}
+
+test "names are suggested from the address" {
+    assert suggest_name(Address.parse("me@web01.example.com")?) == "web01"
+    assert suggest_name(Address.parse("10.0.0.5")?) == "server-10-0-0-5"
+    assert suggest_name(Address.parse("[fe80::1%eth0]")?) == "server"
+    assert name_problem(suggest_name(Address.parse("2001:db8::1")?)) is .None
+}
+
+test "hosts in ssh's own file are listed, patterns are not" {
+    let list = read_ssh_config("Host web db\n  HostName 10.0.0.1\nhost=git\nHost *.example.com !x *\n\tHost\tweb\nMatch host foo\n")
+    assert [s.name.clone() for s in list] == ["web", "db", "git"]
+    assert list[0].ssh_args(list, "/h") == ["--", "web"] && !list[0].check
+    let saved = parse("[web]\naddress = \"mine\"\n").servers
+    let all = together(saved, list)
+    assert [s.name.clone() for s in all] == ["web", "db", "git"] && all[0].address.host == "mine"
+}

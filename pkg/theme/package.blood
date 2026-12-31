@@ -1,0 +1,9 @@
+/// `exon.theme`: palettes, color adjustment and contrast checks. Pure: no host access.
+Package {
+    name: "exon.theme"
+    caps: []
+    batches: [
+        Batch { name: "exon.theme", include: ["pkg/theme/*.blood"], exclude: ["pkg/theme/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/theme/*_tests.blood"] }
+    ]
+}

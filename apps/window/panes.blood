@@ -1,0 +1,277 @@
+/// Tabs, panes and the shells behind them.
+namespace exon.window
+
+/// A split that would leave less than this is refused.
+priv const MIN_PANE_W: f32 = 120.0
+priv const MIN_PANE_H: f32 = 60.0
+/// A shell that ends sooner than this never got going, so its message stays on screen.
+priv const SHELL_SETTLED_NS: u64 = 1_000_000_000
+
+/// The window's end of the shell worker.
+priv struct Shells {
+    shared: std.sync.Shared<std.sync.Mutex<Vec<ShellState>>>
+    waker: std.sys.Waker
+}
+
+priv fn new_tab(mut app: App, shells: view Shells, cwd: str, now: u64) -> bool
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let id = app.next_id
+    if !start_pane(mut app, shells, id, cwd, inside(app.frame.workspace()), .Shell) { return false }
+    add_tab(mut app, exon.layout.Tree.new(id))
+    sync_layout(mut app, shells, now)
+    true
+}
+
+/// Shows a new tab.
+priv fn add_tab(mut app: App, move tree: exon.layout.Tree) {
+    app.frame.tabs.push(Tab { id: app.next_id, tree: move tree })
+    app.next_id += 1
+    app.frame.active = app.frame.tabs.len() - 1
+}
+
+/// Starts what `launch` says as pane `id`, which the caller puts somewhere.
+priv fn start_pane(mut app: App, shells: view Shells, id: u64, cwd: str, r: ui.Rect, launch: Launch) -> bool
+    needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let size = app.metrics.grid_for(r.w, r.h)
+    // A remembered folder may be gone, for example on a drive that isn't plugged in.
+    let dir = if cwd.is_empty() || (std.sys.Fs.exists(cwd) ?? false) { cwd.clone() } else { app.home.dir.clone() }
+    let .Some(session) = start_session(app, launch, dir, size) else { return false }
+    shells_push_cmd(shells.shared, shells.waker, .Add { shell_id: id, local: move session })
+    add_pane(mut app, id, dir, size, launch, true)
+    true
+}
+
+/// A pane whose server connects when Enter is pressed. EXON may start by itself at login, and
+/// should then not reach out to anything unasked.
+priv fn add_waiting_pane(mut app: App, id: u64, name: str, r: ui.Rect, now: u64) needs { std.sys.Clock } {
+    add_pane(mut app, id, "", app.metrics.grid_for(r.w, r.h), .Server { name: name.clone() }, false)
+    say_in(mut app, app.frame.panes.len() - 1, "[$name - press Enter to connect]\r\n", now)
+}
+
+priv fn add_pane(mut app: App, id: u64, cwd: str, size: vt.GridSize, launch: Launch, running: bool) needs { std.sys.Clock } {
+    let state = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, .Dark, app.frame.settings.scrollback, .Other)
+    state.set_metrics(app.metrics, app.font_pt)
+    state.set_custom_theme(app.theme.clone(), .Dark)
+    state.mono_face = ui.FACE_MONO
+    state.color_emoji_icons = app.color_icons
+    state.cursor_blink_enabled = app.frame.settings.cursor_blink
+    let title = match launch {
+        .Shell => "shell"
+        .Program(_) => "editor"
+        .Server(name) => name.clone()
+    }
+    app.next_id = std.num.max(app.next_id, id + 1)
+    app.frame.panes.push(Pane { id, title, cwd: cwd.clone(), running, launch: launch.clone(), started_ns: std.sys.Clock.now(), state: move state })
+}
+
+priv fn start_session(app: App, launch: Launch, dir: str, size: vt.GridSize) -> Option<ui.terminal.LocalSession>
+    needs { pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let program: Vec<str> = []
+    match launch {
+        .Shell => {}
+        .Program(args) => program = args.clone()
+        .Server(name) => {
+            let .Some(server) = app.frame.server(name) else { return .None }
+            program.push("ssh")
+            for a in server.ssh_args(app.frame.servers, app.home.dir) { program.push(a.clone()) }
+        }
+    }
+    try { .Some(start_shell(app.home, dir, size, program.view_of())?) } catch {
+        e => {
+            report_io("could not start the shell", e)
+            .None
+        }
+    }
+}
+
+priv fn split_pane(mut app: App, shells: view Shells, axis: exon.layout.Axis, now: u64)
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
+{
+    let .Some(at) = app.frame.current() else { return }
+    let .Some(i) = app.frame.pane_index(at) else { return }
+    let cwd = app.frame.panes[i].cwd.clone()
+    let t = app.frame.active
+    let before = app.frame.tabs[t].tree.clone()
+    let id = app.next_id
+    if !app.frame.tabs[t].tree.split(at, axis, id) { return }
+    // Placed first, so the shell starts at its real size and has nothing to redraw.
+    let started = false
+    for p in app.frame.placement().panes {
+        if p.id == id && p.rect.w >= MIN_PANE_W && p.rect.h >= MIN_PANE_H { started = start_pane(mut app, shells, id, cwd, inside(p.rect), .Shell) }
+    }
+    if !started { app.frame.tabs[t].tree = move before }
+    sync_layout(mut app, shells, now)
+}
+
+priv fn tab_of(app: App, pane: u64) -> Option<u64> {
+    for i in 0..app.frame.tabs.len() { if app.frame.tabs[i].tree.contains(pane) { return .Some(i) } }
+    .None
+}
+
+/// Takes a pane out of its tab, and the tab away if that was its last.
+priv fn leave_tab(mut app: App, pane: u64) {
+    let .Some(t) = tab_of(app, pane) else { return }
+    if app.frame.tabs[t].tree.remove(pane) { return }
+    let _ = app.frame.tabs.try_remove(t)
+    if app.frame.active > t { app.frame.active -= 1 }
+    app.frame.active = std.num.min(app.frame.active, std.num.max(app.frame.tabs.len(), 1) - 1)
+}
+
+/// Puts a pane beside the focused one of the tab it came from, or in its own tab if that is gone.
+priv fn return_to_tab(mut app: App, pane: u64, tab: u64) {
+    for i in 0..app.frame.tabs.len() {
+        if app.frame.tabs[i].id == tab && app.frame.tabs[i].tree.split(app.frame.tabs[i].tree.focused, .Across, pane) {
+            app.frame.active = i
+            return
+        }
+    }
+    add_tab(mut app, exon.layout.Tree.new(pane))
+}
+
+/// Ends a pane wherever it is shown.
+priv fn close_pane(mut app: App, shells: view Shells, id: u64, now: u64) needs { ui.WindowHost } {
+    let .Some(i) = app.frame.pane_index(id) else { return }
+    shells_push_cmd(shells.shared, shells.waker, .Remove { shell_id: id })
+    let w = surface_of(app, id)
+    app.frame.panes[i].state.release_gpu_media(mut app.windows[w].sh)
+    leave_tab(mut app, id)
+    let _ = app.frame.panes.try_remove(i)
+    if w != 0 {
+        if app.windows.try_remove(w) is .Some(s) { close_surface(move s) }
+        set_wake_hosts(app, shells)
+    }
+    if app.frame.tabs.is_empty() {
+        // Nothing left in the main window: bring a popped-out terminal home, or finish.
+        for k in 1..app.windows.len() {
+            if app.windows[k].look.shows is .Pane(_) {
+                put_back(mut app, shells, k, now)
+                return
+            }
+        }
+        app.quitting = true
+        return
+    }
+    sync_layout(mut app, shells, now)
+}
+
+priv fn select_tab(mut app: App, shells: view Shells, i: u64, now: u64) needs { ui.WindowHost } {
+    app.frame.active = i
+    sync_layout(mut app, shells, now)
+}
+
+/// Gives every visible terminal its size, and the keyboard to the right one.
+priv fn sync_layout(mut app: App, shells: view Shells, now: u64) needs { ui.WindowHost } {
+    let current = app.frame.current() ?? 0
+    for w in 0..app.windows.len() {
+        for (id, r) in panes_in(app, w) {
+            let .Some(i) = app.frame.pane_index(id) else { continue }
+            let actions: Vec<ui.terminal.PaneAction> = []
+            app.frame.panes[i].state.handle_input(.Resize { width_pt: r.w, height_pt: r.h }, now, mut actions)
+            dispatch(mut app, shells, id, move actions, now, false)
+        }
+        app.windows[w].dirty = true
+    }
+    for id in [p.id for p in app.frame.panes] {
+        let .Some(i) = app.frame.pane_index(id) else { continue }
+        let w = surface_of(app, id)
+        let focus = app.windows[w].look.focused && (w != 0 || id == current)
+        if app.frame.panes[i].state.focused == focus { continue }
+        let actions: Vec<ui.terminal.PaneAction> = []
+        app.frame.panes[i].state.handle_input(.Focus(focus), now, mut actions)
+        dispatch(mut app, shells, id, move actions, now, false)
+    }
+    app.remember = true
+}
+
+priv fn send(shells: view Shells, id: u64, move bytes: std.bytes.Bytes) {
+    if !bytes.is_empty() { shells_push_cmd(shells.shared, shells.waker, .Send { shell_id: id, bytes: move bytes }) }
+}
+
+priv fn apply_shell_events(mut app: App, shells: view Shells, now: u64) needs { ui.WindowHost } {
+    for ev in move shells_drain_events(shells.shared, shells.waker) {
+        match move ev {
+            .Output { shell_id, bytes } => {
+                let .Some(i) = app.frame.pane_index(shell_id) else { continue }
+                let actions: Vec<ui.terminal.PaneAction> = []
+                app.frame.panes[i].state.feed_deferred(bytes.view_of(), now, mut actions)
+                dispatch(mut app, shells, shell_id, move actions, now, false)
+            }
+            .Password { shell_id, enabled } => if app.frame.pane_index(shell_id) is .Some(i) { app.frame.panes[i].state.set_password_input(enabled) }
+            .Exited { shell_id, exit_status, .. } => {
+                let .Some(i) = app.frame.pane_index(shell_id) else { continue }
+                app.frame.panes[i].running = false
+                if exit_status.is_success() || ended_normally(app.frame.panes[i], exit_status, now) {
+                    close_pane(mut app, shells, shell_id, now)
+                } else {
+                    say_in(mut app, i, ending(app.frame.panes[i].launch, exit_status), now)
+                }
+            }
+            .StreamClosed { shell_id } => if app.frame.pane_index(shell_id) is .Some(i) { app.frame.panes[i].state.set_password_input(false) }
+        }
+    }
+}
+
+/// The line under a pane whose program ended in trouble.
+pub fn ending(launch: Launch, status: pty.ExitStatus) -> str {
+    let how = match status {
+        .Exited(code) => "ended with status $code"
+        .Signaled(n) => "was stopped by signal $n"
+        .Unknown => "ended"
+    }
+    match launch {
+        .Server(name) => "\r\n[$name: the connection ended - Enter connects again, Ctrl+Shift+W closes]\r\n"
+        .Shell => "\r\n[the shell $how - Enter closes]\r\n"
+        .Program(_) => "\r\n[it $how - Enter closes]\r\n"
+    }
+}
+
+/// Whether a status other than 0 still means that the person simply left. `exit` passes on the
+/// status of the last command, so for a shell that got going it says nothing. `ssh` does the same
+/// for the shell at the other end, and keeps 255 for trouble of its own.
+pub fn ended_normally(p: Pane, status: pty.ExitStatus, now: u64) -> bool {
+    let .Exited(code) = status else { return false }
+    match p.launch {
+        .Shell => now - std.num.min(p.started_ns, now) >= SHELL_SETTLED_NS
+        .Server(_) => code != 255
+        .Program(_) => false
+    }
+}
+
+/// Carries out what a terminal asked for. `from_user` is false when the request came from a
+/// program's output, which may then not read the clipboard.
+priv fn dispatch(mut app: App, shells: view Shells, id: u64, move actions: Vec<ui.terminal.PaneAction>, now: u64, from_user: bool)
+    needs { ui.WindowHost }
+{
+    for action in move actions {
+        let .Some(i) = app.frame.pane_index(id) else { return }
+        let w = surface_of(app, id)
+        match move action {
+            .SendBytes(bytes) => send(shells, id, move bytes)
+            .ResizePty { size, pixels } => shells_push_cmd(shells.shared, shells.waker, .Resize { shell_id: id, size, pixels })
+            .CopyText(text) => { let _ = app.windows[w].sh.clipboard_write(text) }
+            .RequestPaste => {
+                if !from_user { continue }
+                let .Some(text) = app.windows[w].sh.clipboard_read() else { continue }
+                let more: Vec<ui.terminal.PaneAction> = []
+                app.frame.panes[i].state.handle_input(.Paste(text), now, mut more)
+                dispatch(mut app, shells, id, move more, now, false)
+            }
+            .TitleChanged(raw) => {
+                let title = plain_line(raw)
+                app.frame.panes[i].title = if title.is_empty() { "shell" } else { title }
+                if w != 0 { let _ = app.windows[w].sh.set_title("${app.frame.panes[i].title} - EXON") }
+                app.windows[w].dirty = true
+            }
+            .CwdChanged(raw) => {
+                if decode_cwd(raw) is .Some(dir) { app.frame.panes[i].cwd = dir }
+                app.windows[w].dirty = true
+                app.remember = true
+            }
+            // Links, bells and desktop notifications arrive with the features that show them.
+            .OpenLink(_) | .Bell | .OscExt(_) | .TmuxControl(_) => {}
+        }
+    }
+}

@@ -1,0 +1,8 @@
+namespace exon.reach
+
+test "the looked-up addresses are read once each" {
+    let text = "10.0.0.5        STREAM web01\n10.0.0.5        DGRAM  \n10.0.0.5        RAW    \nfe80::1  STREAM \n10.0.0.6 STREAM\n"
+    let got = read_getent(text, 22)
+    assert [a.text() for a in got] == ["10.0.0.5:22", "[fe80::1]:22"]
+    assert read_getent("", 22).is_empty() && read_getent("nonsense here\n", 22).is_empty()
+}

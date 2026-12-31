@@ -1,0 +1,263 @@
+/// A tab's panes as a tree of splits.
+///
+/// The tree is stored flat, in the order you would read it: a split, everything in its first half,
+/// then everything in its second. Children therefore need no links, removing a pane is removing two
+/// neighbours from a list, and the saved form is the list itself.
+namespace exon.layout
+
+/// More than this in one tab leaves no pane usable.
+pub const MAX_PANES: u64 = 32
+priv const MIN_SHARE: f32 = 0.1
+
+@derive(Copy, Eq, Show)
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+@derive(Copy, Eq, Show)
+pub enum Axis {
+    /// Side by side.
+    Across
+    /// One above the other.
+    Down
+}
+
+@derive(Copy, Eq, Show)
+pub enum Side { Left, Right, Up, Down }
+
+@derive(Copy, Eq, Show)
+pub enum Node {
+    Pane { id: u64 }
+    /// `share` is how much of the space the first half gets.
+    Split { axis: Axis, share: f32 }
+}
+
+@derive(Eq, Show)
+pub struct Tree {
+    priv nodes: Vec<Node>
+    pub focused: u64
+    /// Shows only the focused pane; the others keep running behind it.
+    pub zoomed: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct Placed { pub id: u64, pub rect: Rect }
+
+/// The gap between two halves, which can be dragged. `node` names the split until the tree changes.
+@derive(Copy, Eq, Show)
+pub struct Divider {
+    pub node: u64
+    pub axis: Axis
+    pub rect: Rect
+    /// The whole space that the split divides.
+    pub within: Rect
+}
+
+pub struct Placement {
+    pub panes: Vec<Placed>
+    pub dividers: Vec<Divider>
+}
+
+pub fn Tree.new(id: u64) -> Tree { Tree { nodes: [.Pane { id }], focused: id } }
+
+/// Rebuilds a saved tree. `.None` when the list is not exactly one whole tree of distinct panes, so
+/// a damaged file can never produce a tree that the other functions would trip over.
+pub fn Tree.from_nodes(nodes: Vec<Node>, focused: u64) -> Option<Tree> {
+    let missing: u64 = 1
+    let ids: Vec<u64> = []
+    for node in nodes {
+        if missing == 0 { return .None }
+        match node {
+            .Pane(id) => {
+                if ids.contains(id) { return .None }
+                ids.push(id)
+                missing -= 1
+            }
+            .Split { share, .. } => {
+                if !std.f32.is_finite(share) { return .None }
+                missing += 1
+            }
+        }
+    }
+    if missing != 0 || ids.len() > MAX_PANES { return .None }
+    .Some(Tree { nodes: nodes.clone(), focused: if ids.contains(focused) { focused } else { ids[0] } })
+}
+
+pub fn Tree.nodes(t: Tree) -> [Node] { t.nodes.view_of() }
+
+/// In reading order.
+pub fn Tree.panes(t: Tree) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for node in t.nodes { if node is .Pane(id) { ids.push(id) } }
+    ids
+}
+
+pub fn Tree.contains(t: Tree, id: u64) -> bool { t.index_of(id) is .Some(_) }
+
+priv fn Tree.index_of(t: Tree, id: u64) -> Option<u64> {
+    for i in 0..t.nodes.len() { if t.nodes[i] is .Pane(found) && found == id { return .Some(i) } }
+    .None
+}
+
+/// Focuses a pane of this tree. Another pane than the zoomed one ends the zoom.
+pub fn Tree.focus(mut t: Tree, id: u64) {
+    if id == t.focused || !t.contains(id) { return }
+    t.focused = id
+    t.zoomed = false
+}
+
+/// Halves the pane `at` and gives the second half to `id`, which becomes focused. False when the
+/// tree is full or `at` is not in it.
+pub fn Tree.split(mut t: Tree, at: u64, axis: Axis, id: u64) -> bool {
+    if !t.contains(at) || t.contains(id) || t.panes().len() >= MAX_PANES { return false }
+    let nodes: Vec<Node> = []
+    for node in t.nodes {
+        let here = node is .Pane(found) && found == at
+        if here { nodes.push(.Split { axis, share: 0.5 }) }
+        nodes.push(node)
+        if here { nodes.push(.Pane { id }) }
+    }
+    t.nodes = move nodes
+    t.focused = id
+    t.zoomed = false
+    true
+}
+
+/// Takes a pane out; its neighbour gets the space and, if needed, the focus. False when it is the
+/// only pane, because a tree is never empty: the caller closes the tab instead.
+pub fn Tree.remove(mut t: Tree, id: u64) -> bool {
+    let .Some(i) = t.index_of(id) else { return false }
+    let .Some(parent) = t.parent_of(i) else { return false }
+    // The half that stays begins right after the split when `id` was the second half, and right
+    // after `id` when it was the first.
+    let neighbour = if i == parent + 1 { i + 1 } else { parent + 1 }
+    if t.focused == id {
+        let next = neighbour
+        while t.nodes[next] is .Split { .. } { next += 1 }
+        if t.nodes[next] is .Pane(near) { t.focused = near }
+        t.zoomed = false
+    }
+    let _ = t.nodes.try_remove(i)
+    let _ = t.nodes.try_remove(parent)
+    if t.nodes.len() == 1 { t.zoomed = false }
+    true
+}
+
+/// Gives a pane's place to a new pane.
+pub fn Tree.replace(mut t: Tree, id: u64, with: u64) {
+    if t.contains(with) { return }
+    let .Some(i) = t.index_of(id) else { return }
+    t.nodes[i] = .Pane { id: with }
+    if t.focused == id { t.focused = with }
+}
+
+/// The split that directly holds node `i`.
+priv fn Tree.parent_of(t: Tree, i: u64) -> Option<u64> {
+    let at = i
+    while at > 0 {
+        at -= 1
+        if t.nodes[at] is .Split { .. } && (at + 1 == i || t.end_of(at + 1) == i) { return .Some(at) }
+    }
+    .None
+}
+
+/// Where the part of the tree that starts at `i` ends.
+priv fn Tree.end_of(t: Tree, i: u64) -> u64 {
+    let missing: u64 = 1
+    let at = i
+    while missing > 0 {
+        if t.nodes[at] is .Split { .. } { missing += 1 } else { missing -= 1 }
+        at += 1
+    }
+    at
+}
+
+pub fn Tree.toggle_zoom(mut t: Tree) { t.zoomed = !t.zoomed && t.nodes.len() > 1 }
+
+/// Moves a divider so that it passes through `x`, `y`. False when `d` is from an older tree.
+pub fn Tree.drag(mut t: Tree, d: Divider, x: f32, y: f32) -> bool {
+    if d.node >= t.nodes.len() { return false }
+    let .Split { axis, .. } = t.nodes[d.node] else { return false }
+    if axis != d.axis { return false }
+    let share = match axis {
+        .Across => (x - d.within.x) / std.f32.max(d.within.w, 1.0)
+        .Down => (y - d.within.y) / std.f32.max(d.within.h, 1.0)
+    }
+    t.nodes[d.node] = .Split { axis, share: safe_share(share) }
+    true
+}
+
+priv fn safe_share(share: f32) -> f32 {
+    if std.f32.is_finite(share) { std.f32.clamp(share, MIN_SHARE, 1.0 - MIN_SHARE) } else { 0.5 }
+}
+
+/// Where every visible pane goes inside `bounds`, with `gap` between neighbours.
+pub fn Tree.place(t: Tree, bounds: Rect, gap: f32) -> Placement {
+    if t.zoomed { return Placement { panes: [Placed { id: t.focused, rect: bounds }], dividers: [] } }
+    let panes: Vec<Placed> = []
+    let dividers: Vec<Divider> = []
+    // The spaces still to fill; the next node always takes the last one.
+    let open: Vec<Rect> = [bounds]
+    for i in 0..t.nodes.len() {
+        let .Some(r) = open.try_pop() else { break }
+        match t.nodes[i] {
+            .Pane(id) => panes.push(Placed { id, rect: r })
+            .Split { axis, share } => {
+                let (first, between, second) = halve(r, axis, safe_share(share), gap)
+                dividers.push(Divider { node: i, axis, rect: between, within: r })
+                open.push(second)
+                open.push(first)
+            }
+        }
+    }
+    Placement { panes, dividers }
+}
+
+priv fn halve(r: Rect, axis: Axis, share: f32, gap: f32) -> (Rect, Rect, Rect) {
+    match axis {
+        .Across => {
+            let g = std.f32.min(gap, r.w)
+            // Whole points, so borders stay sharp.
+            let a = std.f32.floor((r.w - g) * share)
+            (Rect { w: a, ..r }, Rect { x: r.x + a, w: g, ..r }, Rect { x: r.x + a + g, w: r.w - g - a, ..r })
+        }
+        .Down => {
+            let g = std.f32.min(gap, r.h)
+            let a = std.f32.floor((r.h - g) * share)
+            (Rect { h: a, ..r }, Rect { y: r.y + a, h: g, ..r }, Rect { y: r.y + a + g, h: r.h - g - a, ..r })
+        }
+    }
+}
+
+/// The pane next to the focused one on that side: the one sharing the longest edge with it.
+pub fn Tree.neighbour(t: Tree, side: Side) -> Option<u64> {
+    if t.zoomed { return .None }
+    // Any size gives the same answer; a large one keeps rounding out of it.
+    let placed = t.place(Rect { x: 0.0, y: 0.0, w: 10_000.0, h: 10_000.0 }, 0.0).panes
+    let from = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    for p in placed { if p.id == t.focused { from = p.rect } }
+    let best: Option<u64> = .None
+    let longest: f32 = 0.0
+    for p in placed {
+        let r = p.rect
+        let touches = match side {
+            .Left => r.x + r.w == from.x
+            .Right => r.x == from.x + from.w
+            .Up => r.y + r.h == from.y
+            .Down => r.y == from.y + from.h
+        }
+        let edge = match side {
+            .Left | .Right => shared(r.y, r.h, from.y, from.h)
+            .Up | .Down => shared(r.x, r.w, from.x, from.w)
+        }
+        if touches && edge > longest {
+            longest = edge
+            best = .Some(p.id)
+        }
+    }
+    best
+}
+
+priv fn shared(a: f32, a_len: f32, b: f32, b_len: f32) -> f32 {
+    std.f32.max(std.f32.min(a + a_len, b + b_len) - std.f32.max(a, b), 0.0)
+}
+
+pub fn Rect.holds(r: Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }

@@ -1,0 +1,297 @@
+/// The command palette: one search box over every action, theme, panel and keyword.
+///
+/// Colors and text size show live while their line is selected, and only Enter keeps them.
+namespace exon.window
+
+priv const PALETTE_ROWS: u64 = 13
+priv const PALETTE_ROW: f32 = 24.0
+priv const PALETTE_HEAD: f32 = 42.0
+priv const PALETTE_FOOT: f32 = 28.0
+
+/// A value that Left and Right adjust.
+@derive(Copy, Eq, Show)
+pub enum Dial { Scanlines, Glow, Strength, Brightness, Blend, TextSize }
+
+@derive(Eq, Show)
+pub enum Choice {
+    Run { action: exon.commands.Action }
+    /// To a saved server.
+    Connect { name: str }
+    Theme { name: str }
+    Turn { dial: Dial }
+    PopOut { panel: exon.settings.Panel }
+    PutBack { panel: exon.settings.Panel }
+    Hide { panel: exon.settings.Panel }
+    Show { panel: exon.settings.Panel }
+    Move { panel: exon.settings.Panel, left: bool }
+    Keyword { usage: str }
+}
+
+/// Something the palette needs typed before it can go on.
+@derive(Eq, Show)
+pub enum Question {
+    ServerAddress
+    ServerName { address: exon.servers.Address }
+}
+
+pub struct Commands {
+    pub picker: exon.commands.Picker
+    pub choices: Vec<Choice>
+    /// The settings as they would be if the selected line were kept.
+    pub draft: exon.settings.Settings
+    /// The action that takes the next key press as its key.
+    pub rebinding: Option<exon.commands.Action> = .None
+    pub asking: Option<Question> = .None
+    /// The answer so far.
+    pub entry: str = ""
+    /// Why the last key press was refused.
+    pub message: str = ""
+}
+
+pub fn Commands.open(f: Frame, s: exon.settings.Settings) -> Commands {
+    let choices = choices_for(f, s)
+    Commands { picker: exon.commands.Picker.new([choice_line(f, c) for c in choices]), choices, draft: s.clone() }
+}
+
+/// Brings the lines up to date after a change that leaves the palette open.
+pub fn Commands.refresh(mut c: Commands, f: Frame, s: exon.settings.Settings) {
+    c.choices = choices_for(f, s)
+    c.picker.replace([choice_line(f, x) for x in c.choices])
+    c.preview(s)
+}
+
+priv fn choices_for(f: Frame, s: exon.settings.Settings) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    // The palette is already open.
+    for action in exon.commands.actions() { if action != .Commands { out.push(.Run { action }) } }
+    for server in f.servers { out.push(.Connect { name: server.name.clone() }) }
+    for name in exon.theme.builtin_names() { out.push(.Theme { name: name.clone() }) }
+    for dial in [Dial.Scanlines, Dial.Glow, Dial.Strength, Dial.Brightness, Dial.Blend, Dial.TextSize] { out.push(.Turn { dial }) }
+    for usage in f.keywords { out.push(.Keyword { usage: usage.clone() }) }
+    for panel in exon.settings.panels() {
+        if f.popped.contains(panel) {
+            out.push(.PutBack { panel })
+            continue
+        }
+        out.push(.PopOut { panel })
+        if s.docks.shows(panel) {
+            out.push(.Move { panel, left: s.docks.right.contains(panel) })
+            out.push(.Hide { panel })
+        } else {
+            out.push(.Show { panel })
+        }
+    }
+    out
+}
+
+/// The line as shown and searched. A server also says where it is and what it is for.
+pub fn choice_line(f: Frame, c: Choice) -> str {
+    if c is .Connect(name) && f.server(name) is .Some(s) && !s.from_ssh_config {
+        return if s.about.is_empty() { "Server: $name  ${s.address.text()}" } else { "Server: $name  ${s.address.text()}  ${s.about}" }
+    }
+    choice_title(c)
+}
+
+pub fn choice_title(c: Choice) -> str {
+    match c {
+        .Connect(name) => "Server: $name"
+        .Run(action) => action.title()
+        .Theme(name) => "Theme: $name"
+        .Turn(dial) => match dial {
+            .Scanlines => "Scanlines"
+            .Glow => "Glow"
+            .Strength => "Color strength"
+            .Brightness => "Color brightness"
+            .Blend => "Color blend of terminal text"
+            .TextSize => "Text size"
+        }
+        .PopOut(panel) => "Panel ${panel.title()}: pop out into a window"
+        .PutBack(panel) => "Panel ${panel.title()}: put back"
+        .Hide(panel) => "Panel ${panel.title()}: hide"
+        .Show(panel) => "Panel ${panel.title()}: show"
+        .Move { panel, left } => "Panel ${panel.title()}: move to the ${if left { "left" } else { "right" }}"
+        .Keyword(usage) => "Keyword: $usage"
+    }
+}
+
+/// What stands at the right of a line: its key, its value, or that it is the current one.
+pub fn Commands.note(c: Commands, choice: Choice, f: Frame) -> str {
+    match choice {
+        .Connect(name) => if f.server(name) is .Some(s) { f.server_state(s).0 } else { "" }
+        .Run(action) => if c.draft.keys.chord_of(action) is .Some(k) { k.label() } else { "" }
+        .Theme(name) => if name == f.settings.colors.theme { "current" } else { "" }
+        .Turn(dial) => dial_text(dial, c.draft)
+        _ => ""
+    }
+}
+
+pub fn Commands.chosen(c: Commands) -> Option<Choice> {
+    let .Some(i) = c.picker.chosen() else { return .None }
+    c.choices.get_cloned(i)
+}
+
+/// Shows what the selected line would do, starting again from the kept settings.
+pub fn Commands.preview(mut c: Commands, kept: exon.settings.Settings) {
+    c.draft = kept.clone()
+    if c.chosen() is .Some(.Theme(name)) {
+        c.draft.colors.theme = name
+        c.draft.colors.accent = .None
+        c.draft.colors.background = .None
+    }
+}
+
+/// Adjusts the selected value by one step.
+pub fn Commands.turn(mut c: Commands, up: bool) {
+    let .Some(.Turn(dial)) = c.chosen() else { return }
+    let (least, most, step) = dial_range(dial)
+    let v = dial_value(dial, c.draft)
+    // Counted in whole steps, so going up and down again ends exactly where it began.
+    let at = std.f32.round((v - least) / step)
+    let next = std.f32.clamp(least + (if up { at + 1.0 } else { at - 1.0 }) * step, least, most)
+    match dial {
+        .Scanlines => c.draft.effects.scanlines = next
+        .Glow => c.draft.effects.glow = next
+        .Strength => c.draft.colors.tuning.saturation = next
+        .Brightness => c.draft.colors.tuning.lightness = next
+        .Blend => c.draft.colors.tuning.unify = next
+        .TextSize => c.draft.font_size = next
+    }
+}
+
+priv fn dial_range(d: Dial) -> (f32, f32, f32) {
+    match d {
+        .Scanlines | .Glow => (0.0, 1.0, 0.05)
+        .Strength => (0.0, 2.0, 0.05)
+        .Brightness => (-0.5, 0.5, 0.02)
+        .Blend => (0.0, 1.0, 0.05)
+        .TextSize => (exon.settings.MIN_FONT, exon.settings.MAX_FONT, 0.5)
+    }
+}
+
+priv fn dial_value(d: Dial, s: exon.settings.Settings) -> f32 {
+    match d {
+        .Scanlines => s.effects.scanlines
+        .Glow => s.effects.glow
+        .Strength => s.colors.tuning.saturation
+        .Brightness => s.colors.tuning.lightness
+        .Blend => s.colors.tuning.unify
+        .TextSize => s.font_size
+    }
+}
+
+priv fn dial_text(d: Dial, s: exon.settings.Settings) -> str {
+    let v = dial_value(d, s)
+    match d {
+        .TextSize => exon.settings.number(v)
+        .Brightness => "${if v > 0.004 { "+" } else { "" }}${exon.settings.number(v * 100.0)}%"
+        .Scanlines | .Glow | .Strength | .Blend => if v > 0.0 { percent(v) } else { "off" }
+    }
+}
+
+// Where it is
+
+/// How many lines show at once: all that match, if they fit.
+pub fn Frame.palette_rows(f: Frame, c: Commands) -> u64 {
+    if c.asking is .Some(_) { return 1 }
+    let room = std.num.clamp(((f.h - 170.0) / PALETTE_ROW).to_u64(), 3, PALETTE_ROWS)
+    std.num.clamp(c.picker.shown.len(), 1, room)
+}
+
+pub fn Frame.palette_rect(f: Frame, c: Commands) -> ui.Rect {
+    let w = std.f32.min(640.0, f.w - 24.0)
+    ui.Rect.new((f.w - w) / 2.0, 64.0, w, PALETTE_HEAD + PALETTE_ROW * f.palette_rows(c).to_f32() + PALETTE_FOOT)
+}
+
+/// The line under a point, as its position in the narrowed list.
+pub fn Frame.palette_line_at(f: Frame, c: Commands, x: f32, y: f32) -> Option<u64> {
+    let r = f.palette_rect(c)
+    let top = r.y + PALETTE_HEAD
+    if x < r.x || x >= r.x + r.w || y < top { return .None }
+    let row = ((y - top) / PALETTE_ROW).to_u64()
+    let at = c.picker.scroll(f.palette_rows(c)) + row
+    if row < f.palette_rows(c) && at < c.picker.shown.len() { .Some(at) } else { .None }
+}
+
+/// On the overlay plane, because the terminal's text would otherwise show through.
+priv fn commands_layer(f: Frame, c: Commands, mut v: ui.View<Msg>) {
+    let p = f.palette
+    let r = f.palette_rect(c)
+    v.col("commands", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(p.bg, 0.4)), overlay: true }) }) { mut v =>
+        fill(mut v, r.x, r.y, r.w, r.h, p.surface, 1.0)
+        halo(f, mut v, r, p.border_active, 12)
+        outline(mut v, r, p.border_active)
+        fill(mut v, r.x, r.y, 38.0, 3.0, p.accent, 1.0)
+        let left = r.x + 16.0
+        let wide = r.w - 32.0
+        let (prompt, empty) = c.prompt()
+        if prompt.is_empty() { label(mut v, left + 14.0, r.y + 13.0, wide, empty, 13.0, p.text_faint, .Left) }
+        label(mut v, left, r.y + 13.0, wide, fit(prompt, wide - 14.0, 13.0), 13.0, p.text, .Left)
+        let typed: u64 = 0
+        for _ch in fit(prompt, wide - 14.0, 13.0).chars() { typed += 1 }
+        fill(mut v, left + typed.to_f32() * 7.8 + 2.0, r.y + 13.0, 7.0, 16.0, p.accent, 0.9)
+        fill(mut v, r.x, r.y + PALETTE_HEAD - 1.0, r.w, 1.0, p.border, 1.0)
+
+        let rows = if c.asking is .Some(_) { 0 } else { f.palette_rows(c) }
+        let first = c.picker.scroll(rows)
+        for i in 0..rows {
+            let at = first + i
+            if at >= c.picker.shown.len() { break }
+            let y = r.y + PALETTE_HEAD + PALETTE_ROW * i.to_f32()
+            palette_line(f, c, c.choices[c.picker.shown[at]], ui.Rect.new(r.x + 1.0, y, r.w - 2.0, PALETTE_ROW), at == c.picker.selected, mut v)
+        }
+        if c.asking is .Some(q) { label(mut v, left, r.y + PALETTE_HEAD + 6.0, wide, fit(question_text(q), wide, SMALL), SMALL, p.text_dim, .Left) } else if c.picker.shown.is_empty() { label(mut v, left, r.y + PALETTE_HEAD + 6.0, wide, "Nothing matches", SMALL, p.text_dim, .Left) }
+
+        let foot = r.y + r.h - PALETTE_FOOT
+        fill(mut v, r.x, foot, r.w, 1.0, p.border, 1.0)
+        let help = if c.message.is_empty() { c.help() } else { c.message }
+        label(mut v, left, foot + 8.0, wide - 60.0, fit(help, wide - 60.0, TINY), TINY, if c.message.is_empty() { p.text_dim } else { p.danger }, .Left)
+        if c.asking is .None { label(mut v, left, foot + 8.0, wide, "${c.picker.shown.len()} of ${c.choices.len()}", TINY, p.text_faint, .Right) }
+    }
+}
+
+priv fn palette_line(f: Frame, c: Commands, choice: Choice, r: ui.Rect, on: bool, mut v: ui.View<Msg>) {
+    let p = f.palette
+    if on { fill(mut v, r.x, r.y, r.w, r.h, p.accent, 1.0) }
+    let note = c.note(choice, f)
+    label(mut v, r.x + 15.0, r.y + 5.0, r.w - 30.0, fit(choice_line(f, choice), r.w - (if choice is .Connect(_) { 130.0 } else { 190.0 }), SMALL), SMALL, if on { p.bg } else { p.text }, .Left)
+    label(mut v, r.x + 15.0, r.y + 5.0, r.w - 30.0, note, SMALL, if on { p.bg } else { p.text_dim }, .Right)
+    if choice is .Turn(dial) {
+        let (least, most, _) = dial_range(dial)
+        let share = std.f32.clamp((dial_value(dial, c.draft) - least) / (most - least), 0.0, 1.0)
+        let bar = ui.Rect.new(r.x + r.w - 230.0, r.y + 10.0, 150.0, 4.0)
+        fill(mut v, bar.x, bar.y, bar.w, bar.h, if on { p.bg } else { p.surface_high }, if on { 0.35 } else { 1.0 })
+        fill(mut v, bar.x, bar.y, bar.w * share, bar.h, if on { p.bg } else { p.accent }, 1.0)
+        fill(mut v, bar.x + bar.w * share - 2.0, bar.y - 4.0, 4.0, 12.0, if on { p.bg } else { p.accent }, 1.0)
+    }
+}
+
+/// What stands in the search line, and what stands there while it is empty.
+priv fn Commands.prompt(c: Commands) -> (str, str) {
+    if c.rebinding is .Some(action) { return ("New key for: ${action.title()}", "") }
+    match c.asking {
+        .Some(.ServerAddress) => (c.entry.clone(), "me@10.0.0.5  or  web01.example.com:2222")
+        .Some(.ServerName(_)) => (c.entry.clone(), "web01")
+        .None => (c.picker.query.clone(), "Search actions, servers, themes, panels and keywords")
+    }
+}
+
+priv fn question_text(q: Question) -> str {
+    match q {
+        .ServerAddress => "Where is the server? Your user name and the port are optional."
+        .ServerName(address) => "What do you want to call ${address.text()}?"
+    }
+}
+
+priv fn Commands.help(c: Commands) -> str {
+    if c.asking is .Some(q) { return if q is .ServerAddress { "Enter: next   Esc: close" } else { "Enter: save   Esc: close" } }
+    if c.rebinding is .Some(_) { return "Press the new keys   Backspace: no key   Esc: keep the old one" }
+    let .Some(choice) = c.chosen() else { return "Esc: close" }
+    match choice {
+        .Run(_) => "Enter: do it   Tab: change its key   Esc: close"
+        .Connect(_) => "Enter: connect in a new tab   Esc: close"
+        .Theme(_) => "Enter: keep this theme   Esc: go back"
+        .Turn(_) => "Left / Right: adjust   Enter: keep   Esc: go back"
+        .Keyword(_) => "Enter: type it into the terminal   Esc: close"
+        _ => "Enter: do it   Esc: close"
+    }
+}

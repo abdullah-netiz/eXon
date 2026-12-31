@@ -1,0 +1,88 @@
+/// Where a server is, as people write it: `web01`, `me@10.0.0.5:2222`, `me@[2001:db8::1]:22`.
+///
+/// Everything here ends up as an argument of `ssh`, so a value that `ssh` could read as an option is
+/// refused, whoever wrote it.
+namespace exon.servers
+
+/// What is wrong, for the person who wrote it.
+@derive(Eq, Show)
+pub struct Refused { pub message: str }
+
+@derive(Eq, Show)
+pub struct Address {
+    /// Empty means whatever `ssh` would use.
+    pub user: str
+    pub host: str
+    pub port: Option<u64>
+}
+
+pub fn Address.parse(text: str) -> Address fails { Refused } {
+    let rest = text.trim()
+    if rest.starts_with("ssh://") { rest = rest[6..rest.len()].clone() }
+    if rest.ends_with("/") { rest = rest[0..rest.len() - 1].clone() }
+    let user = ""
+    if last_of(rest, '@') is .Some(at) {
+        user = rest[0..at].clone()
+        rest = rest[at + 1..rest.len()].clone()
+        if user.is_empty() { fail Refused { message: "there is nothing before the @" } }
+    }
+    let port: Option<u64> = .None
+    if rest.starts_with("[") {
+        let .Some(end) = last_of(rest, ']') else { fail Refused { message: "`$text` has a [ without a ]" } }
+        let after = rest[end + 1..rest.len()].clone()
+        rest = rest[1..end].clone()
+        if !after.is_empty() {
+            if !after.starts_with(":") { fail Refused { message: "`$text` has something after the ]" } }
+            port = .Some(read_port(after[1..after.len()])?)
+        }
+    } else if last_of(rest, ':') is .Some(at) && (rest.find(":") ?? at) == at {
+        // More than one colon is an IPv6 address, which has no port unless it is in brackets.
+        port = .Some(read_port(rest[at + 1..rest.len()])?)
+        rest = rest[0..at].clone()
+    }
+    let a = Address { user, host: rest, port }
+    a.check()?
+    a
+}
+
+pub fn read_port(text: str) -> u64 fails { Refused } {
+    let n = std.num.parse_u64(text) ?? 0
+    if n == 0 || n > 65_535 { fail Refused { message: "`$text` is not a port. Use 1 to 65535." } }
+    n
+}
+
+pub fn Address.check(a: Address) fails { Refused } {
+    if a.host.is_empty() { fail Refused { message: "it needs a host name or address" } }
+    check_word("host", a.host)?
+    if !a.user.is_empty() { check_word("user", a.user)? }
+}
+
+/// Refuses what no host, user or name has: spaces, control and shell characters, or a leading dash.
+priv fn check_word(what: str, word: str) fails { Refused } {
+    if word.starts_with("-") { fail Refused { message: "the $what can't start with a dash" } }
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        let ok = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == ':' || c == '%' || c >= 128
+        if !ok { fail Refused { message: "the $what `$word` has a character that can't be in one" } }
+    }
+}
+
+/// `me@host`, for `ssh`.
+pub fn Address.target(a: Address) -> str { if a.user.is_empty() { a.host.clone() } else { "${a.user}@${a.host}" } }
+
+/// As people write it, with the port if it is not the usual one.
+pub fn Address.text(a: Address) -> str {
+    let .Some(port) = a.port else { return a.target() }
+    if port == 22 { return a.target() }
+    let host = if a.host.contains(":") { "[${a.host}]" } else { a.host }
+    if a.user.is_empty() { "$host:$port" } else { "${a.user}@$host:$port" }
+}
+
+priv fn last_of(text: str, c: u8) -> Option<u64> {
+    let i = text.len()
+    while i > 0 {
+        i -= 1
+        if text.byte(i) == c { return .Some(i) }
+    }
+    .None
+}

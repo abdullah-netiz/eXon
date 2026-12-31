@@ -1,0 +1,86 @@
+namespace exon.boot
+
+priv const T0: u64 = 5_000_000_000
+
+priv fn cols(s: str) -> u64 {
+    let n: u64 = 0
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+test "every logo row has the same width" {
+    for line in LOGO { assert cols(line) == LOGO_COLS }
+}
+
+test "phases run in order and finish" (seed: u64) {
+    let b = Boot.start(.Glitch, seed, T0)
+    assert b.frame(T0).phase is .Noise
+    assert b.frame(T0 + 400 * MS).phase is .Resolve
+    assert b.frame(T0 + 1_000 * MS).phase is .Hold
+    assert b.frame(T0 + 1_400 * MS).phase is .Hold
+    assert b.frame(T0 + 1_600 * MS).phase is .Reveal
+    assert b.frame(T0 + 1_750 * MS).phase is .Done
+    assert b.is_done(T0 + 1_750 * MS)
+}
+
+test "every frame keeps the logo's shape" (seed: u64) {
+    let b = Boot.start(.Glitch, seed, T0)
+    let at: u64 = 0
+    let drawn: u64 = 0
+    while at < 1_750 * MS {
+        let f = b.frame(T0 + at)
+        assert f.cover >= 0.0 && f.cover <= 1.0
+        for row in f.rows {
+            assert cols(row.text) == LOGO_COLS
+            assert row.shift >= -2 && row.shift <= 2
+        }
+        if f.rows.len() == LOGO.len() { drawn += 1 }
+        at += 10 * MS
+    }
+    assert drawn == 175
+}
+
+test "the same seed and time give the same frame" (seed: u64) {
+    let b = Boot.start(.Glitch, seed, T0)
+    let x = b.frame(T0 + 500 * MS)
+    let y = b.frame(T0 + 500 * MS)
+    for i in 0..x.rows.len() {
+        assert x.rows[i].text == y.rows[i].text
+        assert x.rows[i].shift == y.rows[i].shift
+    }
+}
+
+test "a key press jumps to the fade once" {
+    let b = Boot.start(.Glitch, 1, T0)
+    b.skip(T0 + 100 * MS)
+    assert b.frame(T0 + 100 * MS).phase is .Reveal
+    b.skip(T0 + 300 * MS)
+    assert b.is_done(T0 + 350 * MS)
+}
+
+test "a key press during the fade does not restart it" {
+    let b = Boot.start(.Glitch, 1, T0)
+    b.skip(T0 + 1_600 * MS)
+    assert b.is_done(T0 + 1_750 * MS)
+}
+
+test "off never covers the interface" {
+    let b = Boot.start(.Off, 1, T0)
+    assert b.is_done(T0)
+    assert b.frame(T0).cover == 0.0
+}
+
+test "still shows the finished logo without movement" {
+    let b = Boot.start(.Still, 1, T0)
+    let f = b.frame(T0 + 100 * MS)
+    for i in 0..f.rows.len() {
+        assert f.rows[i].text == LOGO[i]
+        assert f.rows[i].shift == 0
+    }
+    assert b.is_done(T0 + 750 * MS)
+}
+
+test "a clock that steps backwards is treated as the start" {
+    let b = Boot.start(.Glitch, 1, T0)
+    assert b.frame(T0 - 1).phase is .Noise
+}

@@ -1,0 +1,93 @@
+namespace exon.commands
+
+test "every action is listed once, with a key that works" {
+    let names: Vec<str> = []
+    for entry in ACTIONS {
+        assert !names.contains(entry.1)
+        names.push(entry.1.clone())
+        assert Action.from_name(entry.1) == .Some(entry.0)
+        assert !entry.0.title().is_empty()
+        if !entry.3.is_empty() { assert Chord.parse(entry.3)?.text() == entry.3 }
+    }
+    // Two actions sharing a usual key would leave the second without one.
+    let map = Keymap.usual()
+    for entry in ACTIONS { assert map.chord_of(entry.0) is .Some(_) != entry.3.is_empty() }
+}
+
+test "keys are read as people write them" {
+    let t = Chord { ctrl: true, alt: false, shift: true, key: .Char { c: 't' } }
+    assert Chord.parse("ctrl+shift+t")? == t && Chord.parse(" Shift + CTRL + T ")? == t
+    assert t.label() == "Ctrl+Shift+T"
+    assert Chord.parse("ctrl+plus")?.label() == "Ctrl++" && Chord.parse("ctrl+plus")?.text() == "ctrl+plus"
+    assert Chord.parse("ctrl+-")? == Chord.parse("ctrl+minus")?
+    assert Chord.parse("alt+f5")?.label() == "Alt+F5" && Chord.parse("f2")?.text() == "f2"
+    assert Chord.parse("ctrl+PageUp")?.text() == "ctrl+pageup"
+}
+
+test "keys that can't work are refused with a reason" {
+    for bad in ["", "ctrl", "t", "shift+t", "ctrl+t+r", "ctrl+hello", "ctrl++", "super+t", "ctrl+shift+1", "f11", "f13", "ctrl+c"] {
+        let refused = try { let _ = Chord.parse(bad)?; false } catch { BadChord { message } => !message.is_empty() }
+        assert refused
+    }
+}
+
+test "shift belongs to a symbol but counts with a letter" {
+    let plus = Chord.pressed(Held { ctrl: true, shift: true }, .Char { c: '+' })
+    assert plus == Chord.parse("ctrl+plus")? && Keymap.usual().find(plus) == .Some(.BiggerText)
+    assert Chord.pressed(Held { ctrl: true, shift: true }, .Char { c: 't' }) == Chord.parse("ctrl+shift+t")?
+    assert Chord.pressed(Held { ctrl: true }, .Char { c: 't' }) != Chord.parse("ctrl+shift+t")?
+}
+
+test "a chosen key replaces the usual one" {
+    let free = Chord.parse("ctrl+shift+e")?
+    let (map, problems) = Keymap.new([KeyChoice { action: .SplitRight, chord: .Some(free) }, KeyChoice { action: .Zoom, chord: .None }])
+    assert problems.is_empty()
+    assert map.find(free) == .Some(.SplitRight) && map.find(Chord.parse("ctrl+shift+r")?) is .None
+    assert map.chord_of(.Zoom) is .None && map.chord_of(.SplitDown) is .Some(_)
+}
+
+test "one key never does two things" {
+    let t = Chord.parse("ctrl+shift+t")?
+    let (map, _) = Keymap.new([KeyChoice { action: .SplitRight, chord: .Some(t) }])
+    assert map.find(t) == .Some(.SplitRight) && map.chord_of(.NewTab) is .None
+    let (both, problems) = Keymap.new([KeyChoice { action: .SplitRight, chord: .Some(t) }, KeyChoice { action: .Zoom, chord: .Some(t) }])
+    assert both.find(t) == .Some(.SplitRight) && both.chord_of(.Zoom) is .None
+    assert problems == ["zoom: Ctrl+Shift+T is already used by split_right"]
+}
+
+test "typing narrows the list and finds the best line first" {
+    let p = Picker.new(["New tab", "Split right", "Split down", "Theme: cyan"])
+    assert p.shown == [0, 1, 2, 3] && p.chosen() == .Some(0)
+    p.write("spl d")
+    assert p.chosen() == .Some(2)
+    p.clear()
+    p.write("CYAN")
+    assert p.shown == [3]
+    p.write("zzz")
+    assert p.shown.is_empty() && p.chosen() is .None
+    p.step(true, 1)
+    for _i in 0..3 { p.erase() }
+    assert p.query == "CYAN" && p.chosen() == .Some(3)
+}
+
+test "erasing removes a whole character" {
+    let p = Picker.new(["a"])
+    p.write("né")
+    p.erase()
+    assert p.query == "n"
+    p.erase()
+    p.erase()
+    assert p.query == "" && p.chosen() == .Some(0)
+}
+
+test "the selection goes round and stays on screen" {
+    let p = Picker.new([std.text.show(i) for i in 0..30u64])
+    p.step(false, 1)
+    assert p.selected == 29 && p.scroll(10) == 20
+    p.step(true, 1)
+    assert p.selected == 0 && p.scroll(10) == 0
+    p.step(true, 10)
+    assert p.selected == 10 && p.scroll(10) == 1
+    p.step(true, 100)
+    assert p.selected == 29
+}
