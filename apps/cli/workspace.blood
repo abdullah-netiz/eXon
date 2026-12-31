@@ -1,0 +1,93 @@
+/// Workspaces from the command line: the file that names them. They are opened in EXON's window.
+namespace exon.cli
+
+pub fn workspace(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError }
+{
+    let verb = if args.len() > 0 { args[0].clone() } else { "list" }
+    let rest = if args.len() > 0 { args[1..args.len()] } else { args }
+    let paths = locate()?
+    match verb {
+        "list" => list_workspaces(paths)?
+        "add" => add_workspace(paths, rest)?
+        "remove" => {
+            if rest.len() != 1 { fail Refusal { message: "`workspace remove` needs one name" } }
+            if workspace_book(paths)?.find(rest[0]) is .None { fail Refusal { message: "no workspace `${rest[0]}`. Try `exon workspace`." } }
+            write_workspaces(paths, .Remove { name: rest[0].clone() })?
+            say("Removed ${rest[0]} from the list. If it is open, it stays open.")?
+        }
+        "edit" => {
+            write_workspaces(paths, .Touch)?
+            open_editor(paths.workspaces)?
+            return if workspace_book(paths)?.problems.is_empty() { 0 } else { 1 }
+        }
+        "path" => say(paths.workspaces)?
+        _ => fail Refusal { message: "unknown command `workspace $verb`. Try `exon help workspace`." }
+    }
+    0
+}
+
+/// The workspaces, after saying what is wrong in the file.
+priv fn workspace_book(paths: Paths) -> exon.workspaces.Book needs { std.sys.Fs, std.sys.Stdio } fails { Refusal } {
+    let book = exon.workspaces.parse(read_text_file(paths.workspaces)?)
+    for p in book.problems { std.sys.Stdio.eprintln("exon: ${paths.workspaces}${if p.name.is_empty() { "" } else { " [${p.name}]" }}: ${p.message}") }
+    book
+}
+
+priv fn list_workspaces(paths: Paths) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Tty } fails { Refusal, std.sys.IoError } {
+    let list = workspace_book(paths)?.workspaces
+    if list.is_empty() {
+        say("No workspaces yet. Go to a project and run: exon workspace add NAME")?
+        return
+    }
+    let page = exon.page.Page.new()
+    page.table([[
+        exon.page.span(.Strong, w.name), exon.page.span(.Plain, w.folder), exon.page.span(.Faint, if w.tabs.is_empty() { "" } else { exon.page.count(w.tabs.len(), "tab") }), exon.page.span(.Faint, w.about)
+    ] for w in list])
+    show_page(page)?
+}
+
+priv fn add_workspace(paths: Paths, args: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Refusal, std.sys.IoError } {
+    let a = Args.read(args, [], ["--about", "--tab"])?
+    if a.words.is_empty() || a.words.len() > 2 { fail Refusal { message: "it needs a name and, if you aren't in it, a folder, for example: exon workspace add shop ~/work/shop" } }
+    let home = std.sys.Env.var_non_empty("HOME") ?? "/"
+    let folder = if a.words.len() == 2 { a.words[1].clone() } else { std.sys.Env.var_non_empty("PWD") ?? "" }
+    if !folder.starts_with("/") && !folder.starts_with("~") { folder = std.path.normalize(std.path.join(std.sys.Env.var_non_empty("PWD") ?? "/", folder)) }
+    if folder.len() > 1 && folder.ends_with("/") { folder = folder[0..folder.len() - 1].clone() }
+    if folder == home || folder.starts_with("$home/") { folder = "~${folder[home.len()..folder.len()]}" }
+    let w = try {
+        let made = exon.workspaces.Workspace { about: exon.page.clean(a.value("--about")), tabs: [[c.clone()] for c in a.all("--tab")], ..exon.workspaces.Workspace.new(a.words[0], folder)? }
+        made.check()?
+        made
+    } catch { exon.workspaces.Refused { message } => fail Refusal { message: "can't add `${a.words[0]}`: $message" } }
+    if !(std.sys.Fs.exists(w.path(home)) ?? false) { fail Refusal { message: "the folder ${w.folder} does not exist" } }
+    write_workspaces(paths, .Save { workspace: w.clone() })?
+    say("Saved ${w.name}. Open it in EXON with Ctrl+Shift+S.")?
+}
+
+priv enum WorkspaceChange {
+    Save { workspace: exon.workspaces.Workspace }
+    Remove { name: str }
+    Touch
+}
+
+priv fn write_workspaces(paths: Paths, change: WorkspaceChange) needs { std.sys.Fs } fails { Refusal } {
+    let file = paths.workspaces
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file)?)?
+        std.sys.Fs.with_lock("$file.lock", .Exclusive) { () -> () =>
+            let text = read_text_file(file)?
+            let next = match change {
+                .Save(w) => exon.workspaces.upsert(text, w)?
+                .Remove(name) => exon.workspaces.remove(text, name)?
+                .Touch => if text.is_empty() { "${exon.workspaces.HEADER.trim()}\n" } else { text }
+            }
+            std.sys.Fs.write_atomic(file, std.bytes.of_str(next).view_of())?
+        }?
+    } catch {
+        std.sys.IoError { kind, path } => fail Refusal { message: "can't write $path: ${describe(kind)}" }
+        toml.EditError.Parse { error } => fail Refusal { message: "$file line ${error.line}: ${error.msg}" }
+        toml.EditError.NotFound { .. } | toml.EditError.Conflict { .. } | NotFound { .. } => fail Refusal { message: "can't change $file. Edit it with: exon workspace edit" }
+        Refusal { message } => fail Refusal { message }
+    }
+}

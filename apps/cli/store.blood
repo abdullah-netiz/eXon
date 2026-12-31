@@ -14,6 +14,7 @@ pub struct Paths {
     pub file: str
     pub settings: str
     pub servers: str
+    pub workspaces: str
     /// Only read, never written.
     pub ssh_config: str
     pub bin: str
@@ -33,7 +34,7 @@ pub fn locate() -> Paths needs { std.sys.Env } fails { Refusal } {
     let data = base_dir("XDG_DATA_HOME", ".local/share")?
     let state = base_dir("XDG_STATE_HOME", ".local/state")?
     Paths {
-        file: std.path.join(config, "exon/keywords.toml"), settings: std.path.join(config, "exon/settings.toml"), servers: std.path.join(config, "exon/servers.toml")
+        file: std.path.join(config, "exon/keywords.toml"), settings: std.path.join(config, "exon/settings.toml"), servers: std.path.join(config, "exon/servers.toml"), workspaces: std.path.join(config, "exon/workspaces.toml")
         ssh_config: std.path.join(std.sys.Env.var_non_empty("HOME") ?? "/", ".ssh/config"), bin: std.path.join(data, "exon/bin")
         cases: std.path.join(data, "exon/cases"), current_case: std.path.join(state, "exon/case")
         history: std.path.join(state, "exon/history")

@@ -13,6 +13,7 @@ EXON's command line. `exon help WORD` says more about each.
     history     find a command that you ran before
 
   Places
+    workspace   name the projects that keep their own tabs
     server      save SSH servers and connect to them
     settings    edit EXON's settings, check them, or say where they are
     autostart   open EXON when you log in, or not
@@ -31,8 +32,8 @@ EXON's command line. `exon help WORD` says more about each.
 """
 
 /// Each page with the words that lead to it.
-priv const PAGES: [(str, str); 8] = [
-    ("ask assistant", ASK_HELP), ("key keys run", KEY_HELP), ("history", HISTORY_HELP), ("server servers", SERVER_HELP), ("settings autostart", SETTINGS_HELP), ("case cases", CASE_HELP)
+priv const PAGES: [(str, str); 9] = [
+    ("ask assistant", ASK_HELP), ("key keys run", KEY_HELP), ("history", HISTORY_HELP), ("workspace workspaces", WORKSPACE_HELP), ("server servers", SERVER_HELP), ("settings autostart", SETTINGS_HELP), ("case cases", CASE_HELP)
     ("dns http ports discover packets hash logs research", RESEARCH_HELP), ("finding findings report", FINDING_HELP)
 ]
 
@@ -76,6 +77,19 @@ The commands you ran. In EXON, Ctrl+Shift+H searches them and puts one at your p
 A word can stand in the command or in the name of the folder it ran in. EXON notes commands typed into
 Bash in its own panes, in a file that only you can read, and reads ~/.bash_history as well. A command
 typed after a space is not noted. To note nothing, set record = false with `exon settings`.
+"""
+
+priv const WORKSPACE_HELP: str = """
+Workspaces: projects that keep their own tabs. In EXON, Ctrl+Shift+S or a click on a name at the top
+switches between them. Programs in the others go on, and after a restart each comes back with its
+tabs, splits and folders when you open it.
+
+  exon workspace                     list them
+  exon workspace add NAME [FOLDER]   save one, for this folder unless you name another
+      --about TEXT                     what it is
+      --tab COMMAND                    open a tab that runs this; repeat it for more
+  exon workspace remove NAME         take one off the list; no folder is touched
+  exon workspace edit                open the file, which can also describe split tabs
 """
 
 priv const KEY_HELP: str = """

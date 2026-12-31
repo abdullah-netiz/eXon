@@ -28,6 +28,7 @@ pub fn dispatch(args: [str]) -> u8
         "key" | "keys" => return key(args[1..args.len()])?
         "server" | "servers" => return server(args[1..args.len()])?
         "ask" => return ask_command(args[1..args.len()])?
+        "workspace" | "workspaces" => return workspace(args[1..args.len()])?
         "history" => return history(args[1..args.len()])?
         "case" | "cases" => return case_command(args[1..args.len()])?
         "dns" => return dns(args[1..args.len()])?

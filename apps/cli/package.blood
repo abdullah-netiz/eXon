@@ -14,6 +14,7 @@ Package {
         Dep { name: "exon.research", caps: [] }
         Dep { name: "exon.servers", caps: [] }
         Dep { name: "exon.settings", caps: [] }
+        Dep { name: "exon.workspaces", caps: [] }
         Dep { name: "toml", source: .Blood }
     ]
     test_caps: [.Env, .Fs, .Process, .Stdio]
