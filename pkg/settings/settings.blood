@@ -9,9 +9,17 @@ pub const MAX_FONT: f32 = 32.0
 pub const USUAL_FONT: f32 = 12.5
 priv const MAX_SCROLLBACK: u64 = 200_000
 
+/// The screen effects, each from 0 (off) to 1.
+@derive(Copy, Eq, Show)
+pub struct Effects {
+    pub scanlines: f32 = 0.3
+    pub glow: f32 = 0.6
+}
+
 @derive(Eq, Show)
 pub struct Settings {
     pub colors: exon.theme.Colors
+    pub effects: Effects
     pub startup: exon.boot.Style
     pub font_size: f32
     pub cursor_blink: bool
@@ -25,7 +33,7 @@ pub struct Settings {
 
 pub fn Settings.usual() -> Settings {
     Settings {
-        colors: exon.theme.Colors {}, startup: .Glitch, font_size: USUAL_FONT, cursor_blink: true, scrollback: 10_000
+        colors: exon.theme.Colors {}, effects: Effects {}, startup: .Glitch, font_size: USUAL_FONT, cursor_blink: true, scrollback: 10_000
         show_panels: true, docks: Docks.usual(), keys: exon.commands.Keymap.usual()
     }
 }
@@ -47,7 +55,7 @@ pub fn read(text: str) -> Loaded {
     let .Table(entries) = doc else { return out }
     for e in entries {
         match e.key {
-            "colors" | "text" | "panels" | "keys" => {
+            "colors" | "effects" | "text" | "panels" | "keys" => {
                 let .Table(fields) = e.value else {
                     out.problems.push("${e.key}: expected a [${e.key}] section")
                     continue
@@ -86,6 +94,8 @@ priv fn apply(mut s: Settings, path: str, v: toml.Value) fails { Wrong } {
         "colors.strength" => s.colors.tuning.saturation = number_of(v, 0.0, 2.0)?
         "colors.brightness" => s.colors.tuning.lightness = number_of(v, -0.5, 0.5)?
         "colors.blend" => s.colors.tuning.unify = number_of(v, 0.0, 1.0)?
+        "effects.scanlines" => s.effects.scanlines = number_of(v, 0.0, 1.0)?
+        "effects.glow" => s.effects.glow = number_of(v, 0.0, 1.0)?
         "text.size" => s.font_size = number_of(v, MIN_FONT, MAX_FONT)?
         "text.cursor_blink" => s.cursor_blink = flag_of(v)?
         "text.scrollback" => s.scrollback = number_of(v, 0.0, MAX_SCROLLBACK.to_f32())?.to_u64()
@@ -168,6 +178,7 @@ pub enum Change {
     /// Picking a theme drops an accent or background chosen by hand, which would hide it.
     Theme { name: str }
     Tuning { tuning: exon.theme.Tuning }
+    Effects { effects: Effects }
     FontSize { size: f32 }
     Docks { docks: Docks }
     Key { action: exon.commands.Action, chord: Option<exon.commands.Chord> }
@@ -187,6 +198,7 @@ pub fn change(text: str, c: Change) -> str fails { toml.EditError } {
             let two = set(one, "colors.brightness", number(t.lightness))?
             set(two, "colors.blend", number(t.unify))?
         }
+        .Effects(e) => set(set(base, "effects.scanlines", number(e.scanlines))?, "effects.glow", number(e.glow))?
         .FontSize(size) => set(base, "text.size", number(size))?
         .Docks(d) => set(set(base, "panels.left", names(d.left))?, "panels.right", names(d.right))?
         .Key { action, chord } => set(base, "keys.${action.name()}", toml.format_toml_string(if chord is .Some(k) { k.text() } else { "" }))?
@@ -221,6 +233,10 @@ brightness = 0              # -0.5 darker to 0.5 lighter
 blend = 0.35                # how far terminal colors lean to the theme: 0 to 1
 # accent = "#FF9F2E"        # your own colors, in place of the theme's
 # background = "#070605"
+
+[effects]
+scanlines = 0.3             # lines of an old screen: 0 is off, 1 is strong
+glow = 0.6                  # soft light around what matters: 0 is off, 1 is strong
 
 [text]
 size = 12.5

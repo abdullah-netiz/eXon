@@ -25,6 +25,9 @@ startup = "off"
 theme = "cyan"
 accent = "#102030"
 strength = 0.5
+[effects]
+scanlines = 0
+glow = 0.25
 [text]
 size = 15
 cursor_blink = false
@@ -40,6 +43,7 @@ zoom = ""
     let got = s.settings
     assert got.startup is .Off && got.colors.theme == "cyan" && got.colors.accent == .Some(exon.theme.Rgb.hex(0x102030))
     assert got.colors.tuning.saturation == 0.5 && got.font_size == 15.0 && !got.cursor_blink && got.scrollback == 500 && !got.show_panels
+    assert got.effects == Effects { scanlines: 0.0, glow: 0.25 }
     // Moving a panel to one side takes it off the other.
     assert got.docks == Docks { left: [.Network], right: [.Servers, .Keywords] }
     assert got.keys.chord_of(.Zoom) is .None && got.keys.find(exon.commands.Chord.parse("ctrl+shift+e")?) == .Some(.SplitRight)
@@ -48,7 +52,7 @@ zoom = ""
 test "one mistake is reported and the rest still applies" {
     for (bad, about) in [
         ("[colors]\ntheme = \"beige\"", "colors.theme: no theme `beige`"), ("[text]\nsize = 90", "text.size: use a number from 7 to 32")
-        ("[text]\nsize = nan", "text.size: use a number from"), ("[text]\nsize = \"big\"", "text.size: use a number")
+        ("[effects]\nglow = 2", "effects.glow: use a number from 0 to 1"), ("[text]\nsize = nan", "text.size: use a number from"), ("[text]\nsize = \"big\"", "text.size: use a number")
         ("[text]\ncolour = 1", "text.colour: there is no such setting"), ("sound = true", "sound: there is no such setting")
         ("[colors]\naccent = \"red\"", "colors.accent: write a color"), ("[panels]\nleft = [\"clock\"]", "panels.left: no panel `clock`")
         ("[panels]\nleft = \"cpu\"", "panels.left: use a list"), ("[keys]\nfly = \"ctrl+shift+x\"", "keys.fly: there is no such action")
@@ -78,13 +82,14 @@ test "every change can be read back" {
     for start in ["", template()] {
         let text = change(start, .Tuning { tuning })?
         text = change(text, .FontSize { size: 13.5 })?
+        text = change(text, .Effects { effects: Effects { scanlines: 0.0, glow: 0.85 } })?
         text = change(text, .Docks { docks: docks.clone() })?
         text = change(text, .Key { action: .Zoom, chord: .Some(e) })?
         text = change(text, .Key { action: .PopOut, chord: .None })?
         text = change(text, .Key { action: .BiggerText, chord: .None })?
         let got = read(text)
         assert got.problems.is_empty()
-        assert got.settings.colors.tuning == tuning && got.settings.font_size == 13.5 && got.settings.docks == docks
+        assert got.settings.colors.tuning == tuning && got.settings.font_size == 13.5 && got.settings.effects == Effects { scanlines: 0.0, glow: 0.85 } && got.settings.docks == docks
         assert got.settings.keys.find(e) == .Some(.Zoom) && got.settings.keys.chord_of(.PopOut) is .None
     }
 }
