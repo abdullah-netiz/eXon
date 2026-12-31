@@ -1,0 +1,114 @@
+namespace exon.commands
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Commands, NewTab, ClosePane, NextTab, PreviousTab
+    SplitRight, SplitDown, FocusLeft, FocusRight, FocusUp, FocusDown, Zoom, PopOut, Panels
+    Copy, Paste, Find, PreviousPrompt, NextPrompt
+    BiggerText, SmallerText, NormalText, EditSettings, EditKeywords, Quit
+}
+
+/// Each action with its name in the settings file, its title, and its usual key. In palette order.
+priv const ACTIONS: [(Action, str, str, str); 25] = [
+    (.NewTab, "new_tab", "New tab", "ctrl+shift+t"),
+    (.SplitRight, "split_right", "Split right", "ctrl+shift+r"),
+    (.SplitDown, "split_down", "Split down", "ctrl+shift+d"),
+    (.ClosePane, "close_pane", "Close this pane", "ctrl+shift+w"),
+    (.Zoom, "zoom", "Show only this pane, or all again", "ctrl+shift+z"),
+    (.PopOut, "pop_out", "Pop this terminal out, or put it back", "ctrl+shift+o"),
+    (.Panels, "panels", "Hide or show the side panels", "ctrl+shift+b"),
+    (.Find, "find", "Find in this terminal", "ctrl+shift+f"),
+    (.Copy, "copy", "Copy", "ctrl+shift+c"),
+    (.Paste, "paste", "Paste", "ctrl+shift+v"),
+    (.NextTab, "next_tab", "Next tab", "ctrl+pagedown"),
+    (.PreviousTab, "previous_tab", "Previous tab", "ctrl+pageup"),
+    (.FocusLeft, "focus_left", "Go to the pane on the left", "alt+left"),
+    (.FocusRight, "focus_right", "Go to the pane on the right", "alt+right"),
+    (.FocusUp, "focus_up", "Go to the pane above", "alt+up"),
+    (.FocusDown, "focus_down", "Go to the pane below", "alt+down"),
+    (.PreviousPrompt, "previous_prompt", "Jump to the previous command", "ctrl+shift+up"),
+    (.NextPrompt, "next_prompt", "Jump to the next command", "ctrl+shift+down"),
+    (.BiggerText, "bigger_text", "Bigger text", "ctrl+plus"),
+    (.SmallerText, "smaller_text", "Smaller text", "ctrl+minus"),
+    (.NormalText, "normal_text", "Normal text size", "ctrl+0"),
+    (.EditSettings, "edit_settings", "Edit the settings file", ""),
+    (.EditKeywords, "edit_keywords", "Edit your keywords", ""),
+    (.Commands, "commands", "Command palette", "ctrl+shift+p"),
+    (.Quit, "quit", "Close EXON", "ctrl+shift+q"),
+]
+
+pub fn actions() -> Vec<Action> { [entry.0 for entry in ACTIONS] }
+
+pub fn Action.name(a: Action) -> str {
+    for entry in ACTIONS { if entry.0 == a { return entry.1.clone() } }
+    ""
+}
+
+pub fn Action.title(a: Action) -> str {
+    for entry in ACTIONS { if entry.0 == a { return entry.2.clone() } }
+    ""
+}
+
+/// The key this action has unless the person chose another, spelled as in the settings file.
+pub fn Action.usual_key(a: Action) -> str {
+    for entry in ACTIONS { if entry.0 == a { return entry.3.clone() } }
+    ""
+}
+
+pub fn Action.from_name(name: str) -> Option<Action> {
+    for entry in ACTIONS { if entry.1 == name { return .Some(entry.0) } }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct Binding {
+    pub action: Action
+    pub chord: Chord
+}
+
+/// Which key does what. At most one action per key and one key per action.
+@derive(Eq, Show)
+pub struct Keymap { priv bindings: Vec<Binding> }
+
+/// A choice from the settings file. No chord means the action has no key.
+@derive(Copy, Eq, Show)
+pub struct KeyChoice {
+    pub action: Action
+    pub chord: Option<Chord>
+}
+
+pub fn Keymap.usual() -> Keymap { Keymap.new([]).0 }
+
+/// The usual keys changed by `choices`, and what was wrong with those. A chosen key wins over a
+/// usual one: the action that usually has it then has none.
+pub fn Keymap.new(choices: Vec<KeyChoice>) -> (Keymap, Vec<str>) {
+    let map = Keymap { bindings: [] }
+    let problems: Vec<str> = []
+    for c in choices {
+        let .Some(chord) = c.chord else { continue }
+        if map.find(chord) is .Some(other) {
+            problems.push("${c.action.name()}: ${chord.label()} is already used by ${other.name()}")
+            continue
+        }
+        map.bindings.push(Binding { action: c.action, chord })
+    }
+    for entry in ACTIONS {
+        let chosen = false
+        for c in choices { if c.action == entry.0 { chosen = true } }
+        if chosen { continue }
+        // Only an empty entry fails to parse; a test keeps it so.
+        let chord = try { Chord.parse(entry.3)? } catch { BadChord { .. } => continue }
+        if map.find(chord) is .None { map.bindings.push(Binding { action: entry.0, chord }) }
+    }
+    (map, problems)
+}
+
+pub fn Keymap.find(m: Keymap, chord: Chord) -> Option<Action> {
+    for b in m.bindings { if b.chord == chord { return .Some(b.action) } }
+    .None
+}
+
+pub fn Keymap.chord_of(m: Keymap, action: Action) -> Option<Chord> {
+    for b in m.bindings { if b.action == action { return .Some(b.chord) } }
+    .None
+}

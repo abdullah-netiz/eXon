@@ -1,0 +1,132 @@
+/// Key combinations, as people write them (`ctrl+shift+t`) and as the window reports them.
+namespace exon.commands
+
+@derive(Copy, Eq, Show)
+pub enum Named { Left, Right, Up, Down, Home, End, PageUp, PageDown, Insert, Delete, Tab, Enter, Space, Backspace }
+
+@derive(Copy, Eq, Show)
+pub enum Key {
+    /// A letter in lower case, or a digit or symbol as typed.
+    Char { c: u32 }
+    /// F1 to F12.
+    Function { n: u32 }
+    Special { key: Named }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Chord {
+    pub ctrl: bool
+    pub alt: bool
+    pub shift: bool
+    pub key: Key
+}
+
+/// What is wrong with a written key combination, for the person who wrote it.
+@derive(Eq, Show)
+pub struct BadChord { pub message: str }
+
+/// The file's spelling, the label, and the key.
+priv const NAMED: [(str, str, Named); 14] = [
+    ("left", "Left", .Left), ("right", "Right", .Right), ("up", "Up", .Up), ("down", "Down", .Down),
+    ("home", "Home", .Home), ("end", "End", .End), ("pageup", "PageUp", .PageUp), ("pagedown", "PageDown", .PageDown),
+    ("insert", "Insert", .Insert), ("delete", "Delete", .Delete), ("tab", "Tab", .Tab), ("enter", "Enter", .Enter),
+    ("space", "Space", .Space), ("backspace", "Backspace", .Backspace),
+]
+
+/// The modifier keys held during a key press.
+@derive(Copy, Eq, Show)
+pub struct Held {
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub shift: bool = false
+}
+
+/// The combination a key press makes. Shift is part of a symbol already (`+` is Shift and `=` on
+/// many keyboards), so it only counts with letters and named keys.
+pub fn Chord.pressed(held: Held, key: Key) -> Chord {
+    let counts = if key is .Char(c) { is_letter(c) } else { true }
+    Chord { ctrl: held.ctrl, alt: held.alt, shift: held.shift && counts, key }
+}
+
+pub fn Chord.parse(text: str) -> Chord fails { BadChord } {
+    let ctrl = false
+    let alt = false
+    let shift = false
+    let found: Option<Key> = .None
+    for part in text.split("+") {
+        let word = std.text.ascii_lower_str(part.trim())
+        match word {
+            "ctrl" | "control" => ctrl = true
+            "alt" => alt = true
+            "shift" => shift = true
+            "super" => fail BadChord { message: "the desktop keeps the Super key for itself" }
+            "" => fail BadChord { message: "write + as `plus`, for example ctrl+plus" }
+            _ => {
+                if found is .Some(_) { fail BadChord { message: "`$text` has more than one key besides ctrl, alt and shift" } }
+                found = .Some(read_key(word)?)
+            }
+        }
+    }
+    let .Some(key) = found else { fail BadChord { message: "`$text` needs a key besides ctrl, alt and shift" } }
+    if shift && key is .Char(c) && !is_letter(c) { fail BadChord { message: "write the symbol that Shift types instead of shift+${std.text.from_scalar(c)}" } }
+    let chord = Chord { ctrl, alt, shift, key }
+    if chord.problem() is .Some(message) { fail BadChord { message } }
+    chord
+}
+
+priv fn read_key(word: str) -> Key fails { BadChord } {
+    for entry in NAMED { if entry.0 == word { return .Special { key: entry.2 } } }
+    match word {
+        "plus" => return .Char { c: '+' }
+        "minus" => return .Char { c: '-' }
+        _ => {}
+    }
+    if word.len() > 1 && word.byte(0) == 'f' {
+        let n = std.num.parse_u64(word[1..word.len()]) ?? 0
+        if n >= 1 && n <= 12 { return .Function { n: n.to_u32() } }
+    }
+    let first = std.text.decode_char(word, 0)
+    if first.len != word.len() { fail BadChord { message: "no key is called `$word`" } }
+    char_key(first.c)
+}
+
+/// Why this combination can't be used, if it can't.
+pub fn Chord.problem(c: Chord) -> Option<str> {
+    if c.key is .Function(n) {
+        return if n == 11 && !c.ctrl && !c.alt && !c.shift { .Some("F11 is always full screen") } else { .None }
+    }
+    if !c.ctrl && !c.alt { return .Some("add Ctrl or Alt, or it could no longer be typed") }
+    if c.ctrl && !c.alt && !c.shift && c.key is .Char(k) && (k == 'c' || k == 'd' || k == 'z') {
+        return .Some("programs in the terminal need ${c.label()}")
+    }
+    .None
+}
+
+/// As the settings file spells it.
+pub fn Chord.text(c: Chord) -> str { c.spell("ctrl+", "alt+", "shift+", false) }
+
+/// As shown to people.
+pub fn Chord.label(c: Chord) -> str { c.spell("Ctrl+", "Alt+", "Shift+", true) }
+
+priv fn Chord.spell(c: Chord, ctrl: str, alt: str, shift: str, label: bool) -> str {
+    let out = ""
+    if c.ctrl { out.push(ctrl) }
+    if c.alt { out.push(alt) }
+    if c.shift { out.push(shift) }
+    match c.key {
+        .Char(k) => if !label && k == '+' {
+            out.push("plus")
+        } else if !label && k == '-' {
+            out.push("minus")
+        } else {
+            std.text.push_scalar(mut out, if label && is_letter(k) { k - 32 } else { k })
+        }
+        .Function(n) => out.push(if label { "F$n" } else { "f$n" })
+        .Special(key) => for entry in NAMED { if entry.2 == key { out.push(if label { entry.1 } else { entry.0 }) } }
+    }
+    out
+}
+
+priv fn is_letter(c: u32) -> bool { c >= 'a' && c <= 'z' }
+
+priv fn char_key(c: u32) -> Key { .Char { c } }

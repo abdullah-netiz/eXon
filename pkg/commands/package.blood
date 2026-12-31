@@ -1,0 +1,12 @@
+/// `exon.commands`: everything EXON can be told to do, the keys that do it, and the search that
+/// finds it. The shortcuts, the command palette and the settings file all read this one list, so a
+/// new action appears in all three at once.
+Package {
+    name: "exon.commands"
+    caps: []
+    deps: [Dep { name: "fuzzy", source: .Blood }]
+    batches: [
+        Batch { name: "exon.commands", include: ["pkg/commands/*.blood"], exclude: ["pkg/commands/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/commands/*_tests.blood"] }
+    ]
+}
