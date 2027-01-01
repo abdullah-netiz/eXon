@@ -130,8 +130,8 @@ which panels sit on which side, and every key. A mistake shows in EXON's bottom 
 `exon settings check` lists all of them.
 
 Without a graphics card, as in many virtual machines, the processor has to draw EXON. Two settings start as `auto` for that
-reason: there are then no scanlines and the cursor doesn't blink, which together would cost it five to six times as much. Give `scanlines` a
-number or `cursor_blink` `true` to have them anyway.
+reason: there are then no scanlines and the cursor doesn't blink, because those two would cost it five to six times as much.
+To have them anyway, give `scanlines` a number or set `cursor_blink` to `true`.
 
 ## Keywords
 
