@@ -1,0 +1,9 @@
+/// `exon.links`: what a click on a link does, and how each editor is told a line. Pure.
+Package {
+    name: "exon.links"
+    caps: []
+    batches: [
+        Batch { name: "exon.links", include: ["pkg/links/*.blood"], exclude: ["pkg/links/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/links/*_tests.blood"] }
+    ]
+}

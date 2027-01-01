@@ -71,6 +71,7 @@ priv fn draw_chips(f: Frame, mut v: ui.View<Msg>) {
         let on = name == f.workspace
         if on { fill(mut v, r.x, r.y, r.w, r.h, p.accent, 1.0) } else { outline(mut v, r, p.border) }
         label(mut v, r.x + 8.0, r.y + 2.0, r.w - 8.0, name, SMALL, if on { p.bg } else { p.text_dim }, .Left)
+        for s in f.shelves { if s.name == name && f.is_unseen(s.tabs) { unseen_mark(mut v, p, r) } }
     }
 }
 

@@ -1,30 +1,53 @@
 #!/bin/bash
 # Drives the real program with real key presses and mouse clicks on private desktops, in
-# about six minutes. Needs mutter, Xwayland, ImageMagick, OpenSSH's server, Python with PyGObject and,
+# about seven minutes. Needs mutter, Xwayland, ImageMagick, OpenSSH's server, Python with PyGObject and,
 # for the scans, nmap.
 #
-#   tools/live/run.sh [PROGRAM]     PROGRAM is build/exon-window unless given
+#   tools/live/run.sh [PROGRAM [TEST...]]     PROGRAM is build/exon-window unless given
 #
-# Pictures and logs stay in the folder it prints.
-cd "$(dirname "$0")" || exit 2
-program=$(realpath "${1:-../../build/exon-window}") || exit 2
+# All tests run unless some are named; those run one after the other. Pictures and logs stay in the
+# folder it prints.
+all=(splits popouts resume palette servers case sound assistant history workspaces notices links ask research-rest research-scans wayland)
+here=$(realpath "$(dirname "$0")")
+program=$(realpath -e "${1:-$here/../../build/exon-window}") || exit 2
+exon=$(dirname "$program")/exon
+shift
+for t in "$@"; do
+    case " ${all[*]} " in *" $t "*) ;; *) echo "run.sh: no test is called $t. There are: ${all[*]}" >&2; exit 2 ;; esac
+done
+cd "$here" || exit 2
 out=$(mktemp -d "${TMPDIR:-/tmp}/exon-live.XXXXXX")
-check() { mkdir "$out/$1"; timeout 90 ./desk.sh "$1" /usr/bin/python3 -B "$1.py" "$program" "$out/$1" > "$out/$1.txt" 2>&1; }
-# Two at a time: each brings a desktop, an X server and a full shell startup.
-check splits & check popouts & wait
-check resume & check palette & wait
-check servers & check case & wait
-check sound & check assistant & wait
-check history & check workspaces & wait
-# The assistant on the command line, against a stand-in: nothing is sent anywhere.
-mkdir "$out/ask"; timeout 90 python3 -B ask.py "$(dirname "$program")/exon" "$out/ask" > "$out/ask.txt" 2>&1
-# The research modules, in a private network with a made-up website and a second machine.
-modules() { timeout 90 ./research.sh python3 -B research.py "$(dirname "$program")/exon" "$out/research-$1" "$1" > "$out/research-$1.txt" 2>&1; }
-mkdir "$out/research-rest" "$out/research-scans"; modules rest & modules scans & wait
-# Alone, because it also measures. The screen is small enough for one window to cover another.
-SCREEN=1400x900 check wayland
+check() { # check TEST
+    mkdir "$out/$1"
+    case $1 in
+        # The assistant on the command line, against a stand-in: nothing is sent anywhere.
+        ask) timeout 90 python3 -B ask.py "$exon" "$out/$1" ;;
+        # The research modules, in a private network with a made-up website and a second machine.
+        research-*) timeout 90 ./research.sh python3 -B research.py "$exon" "$out/$1" "${1#research-}" ;;
+        # The screen is small enough for one window to cover another.
+        wayland) SCREEN=1400x900 timeout 90 ./desk.sh "$1" /usr/bin/python3 -B "$1.py" "$program" "$out/$1" ;;
+        *) timeout 90 ./desk.sh "$1" /usr/bin/python3 -B "$1.py" "$program" "$out/$1" ;;
+    esac > "$out/$1.txt" 2>&1
+}
+if [ $# -gt 0 ]; then
+    tests=("$@")
+    for t in "${tests[@]}"; do check "$t"; done
+else
+    tests=("${all[@]}")
+    # Two at a time: each brings a desktop, an X server and a full shell startup.
+    check splits & check popouts & wait
+    check resume & check palette & wait
+    check servers & check case & wait
+    check sound & check assistant & wait
+    check history & check workspaces & wait
+    check notices & check links & wait
+    check ask
+    check research-rest & check research-scans & wait
+    # Alone, because it also measures.
+    check wayland
+fi
 failed=0
-for t in splits popouts resume palette servers case sound assistant history workspaces ask research-rest research-scans wayland; do
+for t in "${tests[@]}"; do
     echo "$t: $(grep -c ^PASS "$out/$t.txt") passed, $(grep -c ^FAIL "$out/$t.txt") failed"
     grep -E '^(FAIL|Traceback|     )' "$out/$t.txt"
     # Every script prints its log last, so a missing one means it stopped halfway.

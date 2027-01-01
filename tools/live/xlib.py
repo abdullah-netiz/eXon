@@ -4,10 +4,10 @@ X=C.CDLL("libX11.so.6"); T=C.CDLL("libXtst.so.6"); P=C.c_void_p; U=C.c_ulong
 def sig(f,a,r=None): f.argtypes=a; f.restype=r
 sig(X.XOpenDisplay,[C.c_char_p],P); sig(X.XStringToKeysym,[C.c_char_p],U); sig(X.XKeysymToKeycode,[P,U],C.c_ubyte)
 sig(T.XTestFakeKeyEvent,[P,C.c_uint,C.c_int,U]); sig(T.XTestFakeMotionEvent,[P,C.c_int,C.c_int,C.c_int,U]); sig(T.XTestFakeButtonEvent,[P,C.c_uint,C.c_int,U])
-sig(X.XFlush,[P]); sig(X.XSync,[P,C.c_int]); sig(X.XDefaultRootWindow,[P],U); sig(X.XSetInputFocus,[P,U,C.c_int,U]); sig(X.XMoveWindow,[P,U,C.c_int,C.c_int]); sig(X.XFetchName,[P,U,C.POINTER(C.c_char_p)]); sig(X.XRaiseWindow,[P,U])
+sig(X.XFlush,[P]); sig(X.XSync,[P,C.c_int]); sig(X.XDefaultRootWindow,[P],U); sig(X.XSetInputFocus,[P,U,C.c_int,U]); sig(X.XGetInputFocus,[P,C.POINTER(U),C.POINTER(C.c_int)]); sig(X.XMoveWindow,[P,U,C.c_int,C.c_int]); sig(X.XFetchName,[P,U,C.POINTER(C.c_char_p)]); sig(X.XRaiseWindow,[P,U])
 sig(X.XQueryTree,[P,U,C.POINTER(U),C.POINTER(U),C.POINTER(C.POINTER(U)),C.POINTER(C.c_uint)])
 HANDLER=C.CFUNCTYPE(C.c_int,P,P)(lambda a,b:0); X.XSetErrorHandler(HANDLER)
-NAMES={" ":"space","/":"slash",".":"period","-":"minus",">":"greater","_":"underscore","$":"dollar",";":"semicolon","&":"ampersand",'"':"quotedbl","=":"equal","@":"at",":":"colon","*":"asterisk","|":"bar","~":"asciitilde"}
+NAMES={" ":"space","/":"slash",".":"period","-":"minus",">":"greater","_":"underscore","$":"dollar",";":"semicolon","&":"ampersand",'"':"quotedbl","=":"equal","@":"at",":":"colon","*":"asterisk","|":"bar","~":"asciitilde","?":"question","<":"less","(":"parenleft",")":"parenright","%":"percent","\\":"backslash","[":"bracketleft","]":"bracketright","'":"apostrophe"}
 class Desk:
     def __init__(s,num,out,size="2400x900"):
         s.D=":%d"%num; s.out=out; os.makedirs(out,exist_ok=True)
@@ -40,7 +40,11 @@ class Desk:
         return [ch[i] for i in range(n.value) if "EXON" in s.name(ch[i])]
     def name(s,w):
         c=C.c_char_p(); X.XFetchName(s.d,w,C.byref(c)); return (c.value or b"").decode()
-    def focus(s,w): X.XRaiseWindow(s.d,w); X.XSetInputFocus(s.d,w,1,0); X.XSync(s.d,0); time.sleep(.15)
+    def focus(s,w):
+        # A window that has only just opened may not be on screen yet, and then can't have the keyboard.
+        def given():
+            X.XRaiseWindow(s.d,w); X.XSetInputFocus(s.d,w,1,0); X.XSync(s.d,0); at,how=U(),C.c_int(); X.XGetInputFocus(s.d,C.byref(at),C.byref(how)); return at.value==w
+        s.until(given,5); time.sleep(.15)
     def move(s,w,x,y): X.XMoveWindow(s.d,w,x,y); X.XSync(s.d,0); time.sleep(.1)
     def key(s,sym,*mods):
         k=lambda v:X.XKeysymToKeycode(s.d,X.XStringToKeysym(v.encode()))
@@ -48,9 +52,12 @@ class Desk:
         T.XTestFakeKeyEvent(s.d,k(sym),1,0); T.XTestFakeKeyEvent(s.d,k(sym),0,0)
         for m in reversed(mods): T.XTestFakeKeyEvent(s.d,k(m),0,0)
         X.XFlush(s.d); time.sleep(.01)
+    def hold(s,down,*mods):
+        for m in mods: T.XTestFakeKeyEvent(s.d,X.XKeysymToKeycode(s.d,X.XStringToKeysym(m.encode())),down,0)
+        X.XFlush(s.d); time.sleep(.02)
     def cs(s,l): s.key(l,"Control_L","Shift_L")
     def text(s,t):
-        for c in t: s.key(NAMES.get(c,c),*(("Shift_L",) if c in '>_$&"@:*|~' or c.isupper() else ()))
+        for c in t: s.key(NAMES.get(c,c),*(("Shift_L",) if c in '>_$&"@:*|~?()%' or c.isupper() else ()))
     def ask(s,cmd,wait=8):
         """Runs a command in the focused terminal and returns what it wrote."""
         f=s.out+"/answer"

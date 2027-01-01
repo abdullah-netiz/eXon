@@ -52,3 +52,8 @@ test "elapsed time reads naturally" {
     assert elapsed(4_260_000_000) == "4.2s"
     assert elapsed(187_000_000_000) == "3m 07s"
 }
+
+test "a notice can't break out of its sequence" {
+    assert notice_sequence("a;b", "c;d") == "\x1b]777;notify;a,b;c;d\x07"
+    assert notice_sequence("", "x\x07\x1b]0;evil\x07") == "\x1b]777;notify;;x]0;evil\x07"
+}

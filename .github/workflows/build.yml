@@ -1,0 +1,135 @@
+# Checks every push, and makes the download that people get.
+#
+# A push to `main` with a new version number becomes a release by itself: change the version in
+# apps/cli/main.blood and in both apps/*/package.blood, say what is new in CHANGELOG.md, and merge.
+# Every other push only builds and tests, and keeps its download for two weeks under "Artifacts".
+name: build
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  # A newer push makes an older one pointless, except where one may be half way through a release.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    # A pull request from `dev` was already checked when it was pushed.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    # The oldest system EXON supports: what is built here runs on everything newer.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same script people run to build EXON themselves, so it is tested here too.
+      - run: ./setup.sh --yes
+      - run: echo "$HOME/.cache/exon/toolchain" >> "$GITHUB_PATH"
+      - run: blood check && blood lint
+      - run: blood test
+      - run: tools/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: download
+          path: build/download
+          if-no-files-found: error
+          retention-days: 14
+
+  # Opens the download in clean systems.
+  try:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:24.04", "ubuntu:26.04", "debian:13", "fedora:43", "fedora:44"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: download
+          path: build/download
+      - run: tools/try-download.sh ${{ matrix.system }}
+
+  # Uses the downloaded program with real keys and clicks. The processor does the graphics here, so each
+  # machine runs one test at a time.
+  live:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: 1, tests: splits popouts resume palette }
+          - { part: 2, tests: servers case sound assistant }
+          - { part: 3, tests: history workspaces notices links }
+          - { part: 4, tests: ask research-rest research-scans wayland }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: download
+          path: build/download
+      - name: Install a desktop to test on
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mutter xwayland imagemagick openssh-server python3-gi dbus \
+            libxtst6 libxkbcommon0 libxcb-randr0 libharfbuzz0b libfontconfig1 libvulkan1 mesa-vulkan-drivers fonts-dejavu-core \
+            iproute2 bind9-dnsutils nmap tcpdump whois file libnotify-bin xdg-utils wireshark-common
+          # The research tests make a private network, which Ubuntu lets no ordinary user do.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Use EXON
+        run: |
+          tar -xzf build/download/exon-linux-x86_64.tar.gz -C build
+          export SHELL=/bin/bash TMPDIR=$PWD/build/live XDG_RUNTIME_DIR=$PWD/build/run
+          mkdir -m 700 "$TMPDIR" "$XDG_RUNTIME_DIR"
+          tools/live/run.sh build/exon-linux-x86_64/exon-window ${{ matrix.tests }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: live-tests-${{ matrix.part }}
+          path: |
+            build/live/**/*.txt
+            build/live/**/*.png
+            build/live/**/log
+          retention-days: 7
+
+  release:
+    needs: [build, try, live]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: download
+          path: build/download
+      - name: Release this version, unless it is out already
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd build/download
+          sha256sum -c SHA256SUMS
+          version=$(tar -xzOf exon-linux-x86_64.tar.gz exon-linux-x86_64/exon > exon && chmod +x exon && ./exon --version)
+          tag=v${version#exon }
+          if gh release view "$tag" > /dev/null 2>&1; then
+              echo "$tag is out already. To release again, raise the version number."
+          else
+              gh release create "$tag" --target "$GITHUB_SHA" --title "EXON ${tag#v}" --notes-file notes.md exon-linux-x86_64.tar.gz SHA256SUMS
+          fi

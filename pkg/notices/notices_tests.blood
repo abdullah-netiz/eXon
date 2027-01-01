@@ -1,0 +1,112 @@
+namespace exon.notices
+
+priv const T0: u64 = 9_000_000_000
+priv const HERE: Watcher = Watcher.Here { over: Option<u64>.None }
+
+priv fn done(pane: u64) -> Notice { Notice { kind: .Done, title: "npm run build", body: "done after 14 s", pane: .Some(pane), place: "tab 2" } }
+
+test "a notice glitches in, stays, and leaves" {
+    let b = Board.new()
+    assert b.post(done(7)) && b.cards(.Glitch, T0).is_empty() && b.waiting() == 1
+    b.tick(HERE, T0)
+    let early = b.cards(.Glitch, T0 + 60 * MS)[0]
+    assert early.title.text != "npm run build" && early.broken && early.cover < 1.0
+    let whole = b.cards(.Glitch, T0 + ENTER)[0]
+    assert whole.title.text == "npm run build" && whole.title.shift == 0 && whole.cover == 1.0 && !whole.broken && whole.tag.text == "DONE"
+    b.tick(HERE, T0 + life(.Done) - 1)
+    assert b.cards(.Glitch, T0 + life(.Done))[0].cover == 1.0
+    let last = b.cards(.Glitch, T0 + life(.Done) + LEAVE / 2)[0]
+    assert last.cover < 0.6 && last.title.text != "npm run build"
+    b.tick(HERE, T0 + life(.Done) + LEAVE)
+    assert b.is_empty()
+}
+
+test "it waits for somebody to see it, and for them to come back" {
+    let b = Board.new()
+    let _ = b.post(done(7))
+    b.tick(.Nobody, T0)
+    assert b.cards(.Glitch, T0).is_empty() && b.next_change(.Glitch, T0) is .None
+    // On screen beside another program for a minute: still there.
+    for s in 0..60u64 { b.tick(.Aside, T0 + s * 1_000 * MS) }
+    let back = T0 + 60_000 * MS
+    assert b.cards(.Glitch, back)[0].title.text == "npm run build"
+    // Then it glitches in once more.
+    b.tick(HERE, back)
+    assert b.cards(.Glitch, back + 60 * MS)[0].broken && b.cards(.Glitch, back + ENTER)[0].cover == 1.0
+    b.tick(HERE, back + life(.Done) + LEAVE)
+    assert b.is_empty()
+}
+
+test "the pointer holds a card, but not one that is leaving" {
+    let b = Board.new()
+    let _ = b.post(done(7))
+    b.tick(HERE, T0)
+    let id = b.cards(.Glitch, T0)[0].id
+    for s in 0..30u64 { b.tick(.Here { over: .Some(id) }, T0 + s * 1_000 * MS) }
+    assert !b.is_empty() && b.pane_of(id) == .Some(7)
+    let at = T0 + 30_000 * MS
+    b.dismiss(id, at)
+    b.tick(.Here { over: .Some(id) }, at + LEAVE)
+    assert b.is_empty()
+}
+
+test "a program can't fill the screen" {
+    let b = Board.new()
+    let bell = Notice { kind: .Bell, title: "claude", body: "", pane: .Some(1), place: "" }
+    assert b.post(bell)
+    for _i in 0..99u64 { assert !b.post(bell) }
+    b.tick(HERE, T0)
+    assert b.cards(.Still, T0).len() == 1 && b.cards(.Still, T0)[0].tag.text == "BELL x100"
+    for i in 0..50u64 { let _ = b.post(Notice { kind: .Message, title: "n$i", body: "", pane: .Some(1), place: "" }) }
+    b.tick(HERE, T0)
+    let cards = b.cards(.Still, T0)
+    assert cards.len() == MOST && cards[MOST - 1].title.text == "n49"
+}
+
+test "looking at the pane is enough" {
+    let b = Board.new()
+    let _ = b.post(done(7))
+    let _ = b.post(Notice { kind: .Message, title: "hello", body: "", pane: .Some(7), place: "" })
+    let _ = b.post(done(8))
+    assert b.newest_pane() == .Some(8)
+    b.visited(7, T0)
+    b.tick(HERE, T0)
+    assert [c.title.text.clone() for c in b.cards(.Still, T0)] == ["hello", "npm run build"]
+    b.visited(8, T0 + ENTER)
+    b.tick(HERE, T0 + ENTER + LEAVE)
+    assert b.cards(.Still, T0 + ENTER + LEAVE).len() == 1
+}
+
+test "every change is announced, and a still board asks for nothing often" (seed: u64) {
+    let b = Board.new()
+    b.next = seed % 1_000 + 1
+    let _ = b.post(done(7))
+    b.tick(HERE, T0)
+    let now = T0
+    let wakes: u64 = 0
+    while !b.is_empty() && wakes < 100 {
+        let .Some(at) = b.next_change(.Glitch, now) else { break }
+        assert at > now
+        // Nothing moves between two announced moments, apart from the short fades.
+        let mid = b.cards(.Glitch, at - MS)[0]
+        assert mid.title.text == b.cards(.Glitch, now)[0].title.text || mid.broken || mid.cover < 1.0
+        now = at
+        b.tick(HERE, now)
+        wakes += 1
+    }
+    assert b.is_empty() && wakes < 30
+}
+
+test "without glitches nothing moves" {
+    let b = Board.new()
+    let _ = b.post(done(7))
+    b.tick(HERE, T0)
+    for ms in [0u64, 50, 200, 2_050, 5_000] {
+        let c = b.cards(.Still, T0 + ms * MS)[0]
+        assert c.title.text == "npm run build" && c.title.shift == 0 && !c.broken && c.cover == 1.0
+    }
+}
+
+test "times read well" {
+    for (s, want) in [(4u64, "4 s"), (60, "1 min"), (134, "2 min 14 s"), (3_600, "1 h"), (3_930, "1 h 5 min")] { assert span(s * 1_000 * MS) == want }
+}

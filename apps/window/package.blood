@@ -11,6 +11,8 @@ Package {
         Dep { name: "exon.history", caps: [] }
         Dep { name: "exon.keywords", caps: [] }
         Dep { name: "exon.layout", caps: [] }
+        Dep { name: "exon.links", caps: [] }
+        Dep { name: "exon.notices", caps: [] }
         Dep { name: "exon.page", caps: [] }
         Dep { name: "exon.reach", caps: [.Clock, .Net, .Process] }
         Dep { name: "exon.research", caps: [] }

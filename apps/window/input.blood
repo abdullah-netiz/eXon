@@ -42,6 +42,7 @@ priv fn handle(mut app: App, shells: view Shells, window: u64, ev: ui.engine.Hos
     if kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP {
         app.windows[w].x = ev.a.to_f32() / 16.0
         app.windows[w].y = ev.b.to_f32() / 16.0
+        app.windows[w].moved_ns = now
     }
     if w == 0 && app.frame.recall is .Some(_) {
         recall_input(mut app, shells, ev, text, now)
@@ -67,7 +68,7 @@ priv fn held_ctrl_q(app: App, w: u64) -> Option<ui.engine.HostEvent> {
 
 /// EXON's own keys first, then the terminal.
 priv fn pressed(mut app: App, shells: view Shells, w: u64, ev: ui.engine.HostEvent, text: str, now: u64)
-    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.Log }
+    needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.Log }
 {
     let kind = ev.kind
     if chord_from(ev) is .Some(chord) && app.frame.settings.keys.find(chord) is .Some(action) {
@@ -115,12 +116,18 @@ priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) 
     if app.grabbed is .Some(_) { return false }
     let spot = window_spot(app, w, x, y)
     let _ = app.windows[w].sh.set_cursor(match spot {
-        .Tab(_) | .PopOut(_) | .PutBack | .Server(_) | .Research | .Workspace(_) => .Pointer
+        .Tab(_) | .PopOut(_) | .PutBack | .Server(_) | .Research | .Workspace(_) | .Notice { .. } => .Pointer
         .Divider(d) => if d.axis is .Across { .ResizeEW } else { .ResizeNS }
-        .Terminal(_) | .Nothing => .Default
+        .Terminal(id) => if app.frame.pane_index(id) is .Some(i) && app.frame.panes[i].state.hover is .Some(_) { .Pointer } else { .Default }
+        .Nothing => .Default
     })
     if kind != ui.engine.EV_DOWN { return !(spot is .Terminal(_)) }
     match spot {
+        .Notice { id, close } => {
+            let pane = app.board.pane_of(id)
+            app.board.dismiss(id, now)
+            if !close && pane is .Some(at) { go_to_pane(mut app, shells, at, now) }
+        }
         .Tab(i) => select_tab(mut app, shells, i, now)
         .PopOut(panel) => pop_panel(mut app, shells, panel, now)
         .PutBack => put_back(mut app, shells, w, now)
@@ -149,6 +156,8 @@ priv fn pointer(mut app: App, shells: view Shells, w: u64, kind: u32, now: u64) 
 
 @derive(Copy, Eq, Show)
 pub enum Spot {
+    /// A notice, or the cross in its corner.
+    Notice { id: u64, close: bool }
     Tab { index: u64 }
     PopOut { panel: exon.settings.Panel }
     PutBack
@@ -180,6 +189,7 @@ priv fn window_spot(app: App, w: u64, x: f32, y: f32) -> Spot {
 
 /// What is under a point of the main window.
 pub fn Frame.spot_at(f: Frame, x: f32, y: f32) -> Spot {
+    if f.card_at(x, y) is .Some(hit) { return .Notice { id: hit.0, close: hit.1 } }
     if f.tab_at(x, y) is .Some(index) { return .Tab { index } }
     if y < BAR {
         let chips = f.workspace_chips()
@@ -229,6 +239,11 @@ priv fn to_terminal(mut app: App, shells: view Shells, w: u64, id: u64, ev: ui.e
     // The terminal wants points inside itself, in the event and beside it.
     let x = app.windows[w].x - r.x
     let y = app.windows[w].y - r.y
+    let held = app.windows[w].mods
+    if clicked_link(app, i, ev, held, x, y) is .Some(target) {
+        hear(mut app, .Clicked { pane: id, target })
+        return
+    }
     let local = ui.engine.HostEvent { t_ns: now, ..ev }
     if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
         local.a = (x * 16.0).to_i32()
@@ -242,6 +257,7 @@ priv fn to_terminal(mut app: App, shells: view Shells, w: u64, id: u64, ev: ui.e
         app.frame.panes[i].state.handle_input(inp, now, mut actions)
         dispatch(mut app, shells, id, move actions, now, true)
     }
+    if app.frame.pane_index(id) is .Some(at) { point_at_file(mut app, at, ev, held, x, y) }
 }
 
 priv fn read_ime(sh: ui.Window, kind: u32, mut scratch: buf<u8>) -> str needs { ui.WindowHost } {

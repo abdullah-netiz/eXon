@@ -1,0 +1,251 @@
+/// Notices: a finished command, a bell, a message from a program. Time goes in and `Card`s come out,
+/// as in `exon.boot`, whose glitch they share.
+///
+/// A notice waits until somebody can see it. Its time only runs while EXON has the keyboard, so one
+/// that came while you were in another program is still there when you come back.
+namespace exon.notices
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Bell
+    /// A program's own words.
+    Message
+    Done
+    Failed
+    /// EXON's own words.
+    Note
+}
+
+pub fn Kind.tag(k: Kind) -> str {
+    match k {
+        .Bell => "BELL"
+        .Message => "MESSAGE"
+        .Done => "DONE"
+        .Failed => "FAILED"
+        .Note => "EXON"
+    }
+}
+
+/// What there is to say.
+@derive(Eq, Show)
+pub struct Notice {
+    pub kind: Kind
+    pub title: str
+    pub body: str
+    /// The pane it is about.
+    pub pane: Option<u64>
+    /// Where that pane is, for people.
+    pub place: str
+}
+
+priv struct Posted {
+    id: u64
+    notice: Notice
+    /// How often the same was said.
+    times: u64
+    /// When somebody could first see it.
+    shown_ns: Option<u64>
+    /// When it starts to leave.
+    leaves_ns: Option<u64>
+}
+
+/// A notice as it looks at one moment. Its three lines each sit in a slice of the card, and a slice
+/// that slips takes its line along.
+@derive(Eq, Show)
+pub struct Card {
+    pub id: u64
+    pub kind: Kind
+    pub place: str
+    pub tag: Line
+    pub title: Line
+    pub body: Line
+    /// From 0 to 1.
+    pub cover: f32
+    /// Whether characters are out of place, so that each must be put down by hand.
+    pub broken: bool
+}
+
+@derive(Eq, Show)
+pub struct Line {
+    pub text: str
+    /// Sideways slip in character cells.
+    pub shift: i32
+}
+
+pub struct Board {
+    priv list: Vec<Posted>
+    priv next: u64
+    /// Nobody worked in EXON at the last tick.
+    priv alone: bool
+}
+
+priv const MS: u64 = 1_000_000
+priv const ENTER: u64 = 450 * MS
+priv const LEAVE: u64 = 300 * MS
+/// Halfway through, it slips once more.
+priv const TWITCH: u64 = 2_000 * MS
+priv const TWITCH_END: u64 = 2_150 * MS
+/// More would cover the terminal, and nobody reads five at once.
+pub const MOST: u64 = 4
+
+pub fn Board.new() -> Board { Board { list: [], next: 1, alone: false } }
+
+pub fn Board.is_empty(b: Board) -> bool { b.list.is_empty() }
+
+/// How long it stays once it is seen.
+priv fn life(k: Kind) -> u64 {
+    match k {
+        .Bell => 4_000 * MS
+        .Done | .Message => 6_000 * MS
+        .Failed | .Note => 9_000 * MS
+    }
+}
+
+/// Adds a notice. The same one again only counts up, so that a program can't fill the screen. False
+/// if it was the same.
+pub fn Board.post(mut b: Board, n: Notice) -> bool {
+    for i in 0..b.list.len() {
+        let same = b.list[i].notice.pane == n.pane && b.list[i].notice.kind == n.kind && (n.kind is .Bell || b.list[i].notice == n)
+        if !same { continue }
+        b.list[i].times += 1
+        b.list[i].notice = n.clone()
+        b.list[i].leaves_ns = .None
+        return false
+    }
+    if b.list.len() == MOST { let _ = b.list.try_remove(0) }
+    b.list.push(Posted { id: b.next, notice: n.clone(), times: 1, shown_ns: .None, leaves_ns: .None })
+    b.next += 1
+    true
+}
+
+/// Who can see the board now.
+@derive(Copy, Eq, Show)
+pub enum Watcher {
+    /// The window is covered or minimised.
+    Nobody
+    /// It can be seen, but the keyboard is in another program.
+    Aside
+    /// Somebody works in EXON, with the pointer over this card if any.
+    Here { over: Option<u64> }
+}
+
+/// Moves time on.
+pub fn Board.tick(mut b: Board, who: Watcher, now: u64) {
+    if who is .Nobody { return }
+    let back = b.alone && who is .Here(_)
+    b.alone = !(who is .Here(_))
+    let kept: Vec<Posted> = []
+    for p in move std.mem.take(mut b.list) {
+        // For somebody who comes back, they all arrive anew.
+        if p.shown_ns is .None || back && !p.is_leaving(now) { p.shown_ns = .Some(now) }
+        let held = match who {
+            .Here(over) => over == .Some(p.id)
+            _ => true
+        }
+        let left = p.leaves_ns is .Some(at) && now >= at
+        if p.leaves_ns is .None || held && !left { p.leaves_ns = .Some(now + life(p.notice.kind)) }
+        if p.leaves_ns is .Some(at) && now >= at + LEAVE { continue }
+        kept.push(move p)
+    }
+    b.list = move kept
+}
+
+/// Sends one away.
+pub fn Board.dismiss(mut b: Board, id: u64, now: u64) {
+    for i in 0..b.list.len() { if b.list[i].id == id && !b.list[i].is_leaving(now) { b.list[i].leaves_ns = .Some(now) } }
+}
+
+/// Somebody looks at this pane: what only said that something happened there has done its job. A
+/// program's message stays, because the pane may not show it.
+pub fn Board.visited(mut b: Board, pane: u64, now: u64) {
+    b.list.retain { p => !(p.shown_ns is .None && p.is_pointer_to(pane)) }
+    for i in 0..b.list.len() { if b.list[i].is_pointer_to(pane) && !b.list[i].is_leaving(now) { b.list[i].leaves_ns = .Some(now) } }
+}
+
+priv fn Posted.is_pointer_to(p: Posted, pane: u64) -> bool { p.notice.pane == .Some(pane) && p.notice.kind is .Bell | .Done | .Failed }
+
+priv fn Posted.is_leaving(p: Posted, now: u64) -> bool { p.leaves_ns is .Some(at) && now >= at }
+
+/// The pane that the newest notice is about.
+pub fn Board.newest_pane(b: Board) -> Option<u64> {
+    let i = b.list.len()
+    while i > 0 {
+        i -= 1
+        if b.list[i].notice.pane is .Some(pane) { return .Some(pane) }
+    }
+    .None
+}
+
+pub fn Board.pane_of(b: Board, id: u64) -> Option<u64> {
+    for p in b.list { if p.id == id { return p.notice.pane } }
+    .None
+}
+
+/// How many nobody has seen yet.
+pub fn Board.waiting(b: Board) -> u64 {
+    let n: u64 = 0
+    for p in b.list { if p.shown_ns is .None { n += 1 } }
+    n
+}
+
+/// The cards to draw, the oldest first. `glitch` is false for people who want nothing to move.
+pub fn Board.cards(b: Board, look: exon.boot.Style, now: u64) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for p in b.list { if p.shown_ns is .Some(shown) { out.push(p.card(look, shown, now)) } }
+    out
+}
+
+priv fn Posted.card(p: Posted, look: exon.boot.Style, shown: u64, now: u64) -> Card {
+    let n = p.notice
+    let age = now - std.num.min(shown, now)
+    let gone = if p.leaves_ns is .Some(at) && now > at { std.f32.min((now - at).to_f32() / LEAVE.to_f32(), 1.0) } else { 0.0 }
+    let glitch = look is .Glitch
+    let locked = if !glitch { 1.0f32 } else { std.f32.min(age.to_f32() / ENTER.to_f32(), 1.0) - gone }
+    let step = age / exon.boot.STEP_NS
+    let slips = glitch && (locked < 1.0 || age >= TWITCH && age < TWITCH_END)
+    // Its own number is the seed: no two notices break in the same way.
+    let at = Moment { seed: p.id, step, locked, slips }
+    let tag = if p.times > 1 { "${n.kind.tag()} x${p.times}" } else { n.kind.tag() }
+    Card {
+        id: p.id, kind: n.kind, place: n.place.clone(), tag: at.line(tag, 0), title: at.line(n.title, 1), body: at.line(n.body, 2)
+        cover: (if glitch { std.f32.min(0.4 + age.to_f32() / (150 * MS).to_f32(), 1.0) } else { 1.0 }) * (1.0 - gone), broken: slips
+    }
+}
+
+@derive(Copy)
+priv struct Moment {
+    seed: u64
+    step: u64
+    locked: f32
+    slips: bool
+}
+
+priv fn Moment.line(m: Moment, text: str, row: u64) -> Line {
+    Line {
+        text: if m.locked < 1.0 { exon.boot.settle(text, m.seed, m.step, row, m.locked) } else { text.clone() }
+        shift: if m.slips { exon.boot.slip(m.seed, m.step, row, 2) } else { 0 }
+    }
+}
+
+/// When the cards will look different by themselves, if they will.
+pub fn Board.next_change(b: Board, look: exon.boot.Style, now: u64) -> Option<u64> {
+    let soonest: Option<u64> = .None
+    for p in b.list {
+        let .Some(shown) = p.shown_ns else { continue }
+        let leaves = p.leaves_ns ?? now
+        let age = now - std.num.min(shown, now)
+        let step_end = shown + (age / exon.boot.STEP_NS + 1) * exon.boot.STEP_NS
+        let moving = now >= leaves || look is .Glitch && (age < ENTER || age >= TWITCH && age < TWITCH_END)
+        let at = if moving { step_end } else if look is .Glitch && age < TWITCH { std.num.min(shown + TWITCH, leaves) } else { leaves }
+        soonest = .Some(if soonest is .Some(s) { std.num.min(s, at) } else { at })
+    }
+    soonest
+}
+
+/// `14 s`, `2 min 14 s` or `1 h 5 min`.
+pub fn span(ns: u64) -> str {
+    let s = ns / (1_000 * MS)
+    if s < 60 { return "$s s" }
+    if s < 3_600 { return if s % 60 == 0 { "${s / 60} min" } else { "${s / 60} min ${s % 60} s" } }
+    if s % 3_600 < 60 { "${s / 3_600} h" } else { "${s / 3_600} h ${s % 3_600 / 60} min" }
+}

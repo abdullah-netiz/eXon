@@ -1,0 +1,144 @@
+/// What to do with a link that was clicked in a terminal.
+///
+/// Any program, and any file it prints, can put a link on the screen, with words that say something
+/// else. So nothing that a click opens may run: text goes to the editor, pictures and the like to
+/// their viewer, and everything else is refused by name.
+namespace exon.links
+
+/// What is at the end of a path.
+@derive(Copy, Eq, Show)
+pub enum What {
+    Missing
+    Folder
+    Text
+    /// A regular file that isn't text.
+    Binary
+    /// Not for this user to read.
+    Locked
+    /// A device, a pipe or a socket.
+    Special
+}
+
+@derive(Eq, Show)
+pub enum Step {
+    /// In the program that the desktop uses for it.
+    Desktop { target: str }
+    Editor { path: str }
+    Folder { path: str }
+    Refuse { why: str }
+}
+
+/// Files that programs only show or play.
+priv const SHOWN: [str; 20] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "avif", "pdf", "mp4", "mkv", "webm", "mov", "mp3", "ogg", "opus", "flac", "wav", "m4a"
+]
+
+/// For a link to a file. `server` names the other computer when the terminal is connected to one.
+pub fn open_file(path: str, what: What, server: Option<str>) -> Step {
+    if server is .Some(name) { return .Refuse { why: "that file is on $name, not on this computer" } }
+    match what {
+        .Missing => .Refuse { why: "there is no $path" }
+        .Folder => .Folder { path: path.clone() }
+        .Text => .Editor { path: path.clone() }
+        .Locked => .Refuse { why: "you may not read $path" }
+        .Special => .Refuse { why: "$path is not a normal file" }
+        .Binary => if is_shown(extension(path)) { .Desktop { target: path.clone() } } else { .Refuse { why: "it could be a program, so EXON leaves it alone" } }
+    }
+}
+
+priv fn is_shown(ext: str) -> bool {
+    for e in SHOWN { if e == ext { return true } }
+    false
+}
+
+pub fn extension(path: str) -> str {
+    let name = path.clone()
+    for part in path.split("/") { name = part.clone() }
+    let out = ""
+    let at: u64 = 0
+    for part in name.split(".") {
+        // `.png` alone is a hidden file with no extension.
+        if at > 0 && !(at == 1 && name.starts_with(".")) { out = std.text.ascii_lower_str(part) }
+        at += 1
+    }
+    out
+}
+
+/// Whether a file is text, judged by its beginning. An empty one is.
+pub fn looks_like_text(head: [u8]) -> bool {
+    for b in head { if b == 0 { return false } }
+    !(head.len() >= 4 && head[0] == '%' && head[1] == 'P' && head[2] == 'D' && head[3] == 'F')
+}
+
+/// The words that open a file at a line, after the editor's own command. Editors without a known way
+/// just get the file.
+pub fn editor_args(editor: str, path: str, line: Option<u64>, col: Option<u64>) -> Vec<str> {
+    let .Some(l) = line else { return [path.clone()] }
+    let first = editor.trim().split(" ")
+    let name = first[0].clone()
+    for part in first[0].split("/") { name = part.clone() }
+    let c = col ?? 1
+    match name {
+        "vi" | "vim" | "nvim" | "gvim" => ["+call cursor($l,$c)", path.clone()]
+        "nano" => ["+$l,$c", path.clone()]
+        "micro" | "emacs" | "emacsclient" | "kak" | "ne" | "joe" => ["+$l", path.clone()]
+        "code" | "codium" | "code-insiders" | "cursor" | "windsurf" => ["--goto", "$path:$l:$c"]
+        "hx" | "helix" | "subl" | "zed" | "zeditor" => ["$path:$l:$c"]
+        "gedit" | "gnome-text-editor" | "kate" => if name == "kate" { ["--line", "$l", path.clone()] } else { ["+$l", path.clone()] }
+        _ => [path.clone()]
+    }
+}
+
+/// A piece of a line, with the columns it covers.
+@derive(Eq, Show)
+pub struct Word {
+    pub text: str
+    pub from: u64
+    pub to: u64
+}
+
+/// The word at a column, as it stands there and without the marks that a sentence puts around it.
+/// The first that names a file is the one that was meant. `widths` has the columns of each character.
+pub fn words_at(line: str, widths: Vec<u64>, column: u64) -> Vec<Word> {
+    let word = Word { text: "", from: 0, to: 0 }
+    let at: u64 = 0
+    let i: u64 = 0
+    for c in line.chars() {
+        let wide = widths.get_cloned(i) ?? 1
+        i += 1
+        let ends = c == ' ' || c == '\t' || c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' || c == '|' || c == '=' || c == '(' || c == ')' || c == 0x2502
+        if ends {
+            if column < at { break }
+            word = Word { text: "", from: at + wide, to: at + wide }
+        } else {
+            std.text.push_scalar(mut word.text, c)
+            word.to = at + wide
+        }
+        at += wide
+    }
+    if word.text.is_empty() || column < word.from || column >= word.to { return [] }
+    let out: Vec<Word> = [word.clone()]
+    let last = word.text.byte(word.text.len() - 1)
+    // `ls -F` marks folders, programs and links; the others end sentences.
+    if word.text.len() > 1 && (last == ':' || last == ',' || last == '.' || last == ';' || last == '*' || last == '@') {
+        out.push(Word { text: word.text[0..word.text.len() - 1].clone(), from: word.from, to: word.to - 1 })
+    }
+    out
+}
+
+/// `file.c:12:3` as a path with its line and column. A file that really has such a name is the
+/// caller's to check first.
+pub fn split_place(text: str) -> (str, Option<u64>, Option<u64>) {
+    let (rest, last) = cut_number(text)
+    let .Some(b) = last else { return (text.clone(), .None, .None) }
+    let (path, first) = cut_number(rest)
+    if first is .Some(a) { (path, .Some(a), .Some(b)) } else { (rest, .Some(b), .None) }
+}
+
+priv fn cut_number(text: str) -> (str, Option<u64>) {
+    let i = text.len()
+    while i > 0 && text.byte(i - 1) >= '0' && text.byte(i - 1) <= '9' { i -= 1 }
+    if i == text.len() || i < 2 || text.byte(i - 1) != ':' { return (text.clone(), .None) }
+    let n = std.num.parse_u64(text[i..text.len()]) ?? 0
+    if n == 0 { (text.clone(), .None) } else { (text[0..i - 1].clone(), .Some(n)) }
+}

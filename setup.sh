@@ -45,11 +45,11 @@ fetch() { # fetch URL FILE SHA256
 
 say "1 of 4  Packages from your system"
 . /etc/os-release
-missing=""
+missing="" refresh=""
 case " $ID ${ID_LIKE:-} " in
     *" fedora "*)
         for p in clang lld wayland-devel libxcb-devel libxkbcommon-devel freetype-devel harfbuzz-devel fontconfig-devel \
-                 vulkan-loader mesa-vulkan-drivers git curl unzip tar gzip bind-utils nmap tcpdump whois file; do
+                 vulkan-loader mesa-vulkan-drivers git curl unzip tar gzip bind-utils nmap tcpdump whois file libnotify xdg-utils; do
             rpm -q --whatprovides "$p" >/dev/null 2>&1 || missing="$missing $p"
         done
         install="dnf install -y"
@@ -69,9 +69,11 @@ case " $ID ${ID_LIKE:-} " in
         [ -n "$clang" ] || stop "this system offers no Clang 19 or newer. Ubuntu 24.04 is the oldest that does."
         for p in "clang-$clang" "lld-$clang" libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libfreetype-dev \
                  libharfbuzz-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers git curl unzip tar gzip ca-certificates \
-                 bind9-dnsutils nmap tcpdump whois file; do
+                 bind9-dnsutils nmap tcpdump whois file libnotify-bin xdg-utils; do
             dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q "ok installed" || missing="$missing $p"
         done
+        # An old list names versions that can't be downloaded any more.
+        refresh="apt-get update -q"
         install="apt-get install -y --no-install-recommends -o Acquire::Retries=5"
         BLOOD_CC=clang-$clang
         export BLOOD_CC
@@ -81,14 +83,15 @@ esac
 if [ -n "$missing" ]; then
     echo "Needed:$missing"
     agree "Install them with sudo?" || stop "nothing was changed."
-    # shellcheck disable=SC2086  # a list of words on purpose
-    as_root $install $missing
+    # shellcheck disable=SC2086  # lists of words on purpose
+    { [ -z "$refresh" ] || as_root $refresh; as_root $install $missing; }
 else
     echo "All there."
 fi
 
 say "2 of 4  Graphics library (wgpu-native $wgpu_version)"
-if [ -e /usr/local/lib/libwgpu_native.so ] && [ -e /usr/local/include/webgpu/wgpu.h ]; then
+lib=/usr/local/lib/libwgpu_native
+if [ -e /usr/local/include/webgpu/wgpu.h ] && { [ -e $lib.a ] || [ -e $lib.so ]; }; then
     echo "Already there."
 else
     # Blood only builds against headers in system folders, so this can't go into your home folder.
@@ -96,7 +99,8 @@ else
     unzip -q "$work/wgpu.zip" -d "$work/wgpu"
     agree "Copy it into /usr/local with sudo?" || stop "EXON can't be built without it."
     as_root install -D -m 644 -t /usr/local/include/webgpu "$work/wgpu/include/webgpu/webgpu.h" "$work/wgpu/include/webgpu/wgpu.h"
-    as_root install -D -m 755 -t /usr/local/lib "$work/wgpu/lib/libwgpu_native.so"
+    # The static one, so that EXON holds it and runs on computers that don't have it.
+    as_root install -D -m 644 -t /usr/local/lib "$work/wgpu/lib/libwgpu_native.a"
 fi
 
 say "3 of 4  Blood $blood_version, the language EXON is written in"
@@ -118,9 +122,3 @@ fi
 
 say "4 of 4  Building EXON. This takes a few minutes."
 tools/install.sh
-
-case ":$PATH:" in
-    *":$HOME/.local/bin:"*) ;;
-    *) printf '\nLog out and in once, so that the command `exon` is found outside EXON too.\n' ;;
-esac
-say "Done. Open EXON from your apps. To have it open by itself at login: ~/.local/bin/exon autostart on"

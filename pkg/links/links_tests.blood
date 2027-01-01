@@ -1,0 +1,38 @@
+namespace exon.links
+
+test "a click never runs anything" {
+    assert open_file("/w/a.rs", .Text, .None) == .Editor { path: "/w/a.rs" } && open_file("/w", .Folder, .None) == .Folder { path: "/w" }
+    assert open_file("/w/Shot.PNG", .Binary, .None) == .Desktop { target: "/w/Shot.PNG" }
+    for path in ["/w/setup", "/w/setup.exe", "/w/a.jar", "/w/x.appimage", "/w/.png", "/w/png", "/w/a.png/run"] { assert open_file(path, .Binary, .None) is .Refuse(_) }
+    // Launchers and scripts are text, so they open in the editor, where they can be read.
+    assert open_file("/w/evil.desktop", .Text, .None) is .Editor(_)
+    assert open_file("/dev/sda", .Special, .None) is .Refuse(_) && open_file("/w/none", .Missing, .None) == .Refuse { why: "there is no /w/none" }
+}
+
+test "a file on a server is not looked for here" {
+    assert open_file("/etc/passwd", .Text, .Some("web01")) == .Refuse { why: "that file is on web01, not on this computer" }
+}
+
+test "text is told from the rest" {
+    assert looks_like_text([]) && looks_like_text([104, 105, 10]) && !looks_like_text([127, 69, 76, 70, 0]) && !looks_like_text([37, 80, 68, 70, 45])
+}
+
+test "editors are told the line" {
+    assert editor_args("nano", "/a b", .Some(12), .None) == ["+12,1", "/a b"] && editor_args("/usr/bin/nvim -p", "/a", .Some(3), .Some(4)) == ["+call cursor(3,4)", "/a"]
+    assert editor_args("code --wait", "/a", .Some(3), .Some(4)) == ["--goto", "/a:3:4"] && editor_args("hx", "/a", .Some(3), .None) == ["/a:3:1"]
+    assert editor_args("something", "/a", .Some(3), .None) == ["/a"] && editor_args("vim", "/a", .None, .None) == ["/a"]
+}
+
+test "places are read from the end" {
+    assert split_place("a.c:12:3") == ("a.c", .Some(12), .Some(3)) && split_place("a.c:12") == ("a.c", .Some(12), .None)
+    for whole in ["a.c", "a.c:", ":12", "a:0", "12", ""] { assert split_place(whole) == (whole.clone(), .None, .None) }
+}
+
+test "the word under the pointer" {
+    let ones: Vec<u64> = [1 for _i in 0..80u64]
+    assert [w.text.clone() for w in words_at("open 'my file' now", ones, 6)] == ["my"] && words_at("a b", ones, 1).is_empty() && words_at("a b", ones, 3).is_empty()
+    assert words_at("see src/a.c, then", ones, 5) == [Word { text: "src/a.c,", from: 4, to: 12 }, Word { text: "src/a.c", from: 4, to: 11 }]
+    assert [w.text.clone() for w in words_at("--file=/etc/hosts", ones, 9)] == ["/etc/hosts"] && [w.text.clone() for w in words_at("run*", ones, 0)] == ["run*", "run"]
+    // Wide characters take two columns.
+    assert words_at("日本 b", [2, 2, 1, 1], 5) == [Word { text: "b", from: 5, to: 6 }]
+}

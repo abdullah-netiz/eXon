@@ -63,7 +63,7 @@ priv fn sample_frame(w: f32, tabs: u64) -> Frame {
         w, h: 800.0, focused: true, palette: exon.theme.Palette.default(), clock: "", date: "", vitals: Vitals.empty()
         panes: move panes, tabs: move list, active: 0, workspace: "main", shelves: [], workspaces: [], home: "/home/me", keywords: [], servers: [], seen: [], research: CaseView.none(), panels: true, popped: []
         settings: exon.settings.Settings.usual(), problem: "", hint: "", commands: .None
-        boot: exon.boot.Boot.start(.Off, 0, 0).frame(0)
+        boot: exon.boot.Boot.start(.Off, 0, 0).frame(0), cards: [], unseen: [], rings: []
     }
 }
 
@@ -541,4 +541,50 @@ test "a session keeps every workspace" {
     // Written before there were workspaces.
     let old = read_session("{\"version\":1,\"active\":0,\"tabs\":[]}") ?? empty
     assert old.version == 1 && old.workspace is .None && old.others is .None
+}
+
+priv fn noted_frame(w: f32, n: u64) -> Frame {
+    let f = sample_frame(w, 1)
+    let b = exon.notices.Board.new()
+    for i in 0..n { let _ = b.post(exon.notices.Notice { kind: .Message, title: "n$i", body: "", pane: .Some(1), place: "tab 1" }) }
+    b.tick(.Here { over: .None }, 1)
+    f.cards = b.cards(.Still, 1)
+    f
+}
+
+test "notices stay inside the terminal's part and a click finds them first" {
+    for w in [560.0f32, 1_360.0, 2_400.0] {
+        let f = noted_frame(w, 4)
+        let room = f.workspace()
+        for i in 0..4u64 {
+            let r = f.card_rect(i)
+            assert r.x >= room.x && r.x + r.w <= room.x + room.w && r.y >= room.y
+            assert f.spot_at(r.x + 20.0, r.y + 30.0) == .Notice { id: f.cards[i].id, close: false }
+            assert f.spot_at(r.x + r.w - 10.0, r.y + 10.0) == .Notice { id: f.cards[i].id, close: true }
+        }
+    }
+    assert sample_frame(1_360.0, 1).card_at(1_000.0, 90.0) is .None
+}
+
+test "a running command is told from a prompt, also after clear" {
+    assert !is_running(shown_pane(PROMPT.clone()).state.term) && is_running(shown_pane("${PROMPT}make\r\n\x1b]133;C\x07cc a.c").state.term)
+    assert !is_running(shown_pane("${PROMPT}make\r\n\x1b]133;C\x07done\r\n\x1b]133;D;0\x07$PROMPT").state.term)
+    // New marks above old ones.
+    let screen = "${PROMPT}a\r\n\x1b]133;C\x07x\r\n\x1b]133;D;0\x07${PROMPT}clear\r\n\x1b]133;C\x07\x1b[H\x1b[2J"
+    assert !is_running(shown_pane("$screen\x1b]133;D;0\x07$PROMPT").state.term) && is_running(shown_pane("$screen\x1b]133;D;0\x07${PROMPT}b\r\n\x1b]133;C\x07").state.term)
+    assert !is_running(shown_pane("no marks at all").state.term)
+}
+
+test "a program can't write markup into a desktop's notification" {
+    assert escape_markup("<a href=\"x\">a & b</a>") == "&lt;a href=\"x\"&gt;a &amp; b&lt;/a&gt;"
+}
+
+test "addresses of files are taken apart" {
+    assert split_file_url("file:///etc/my%20file") == ("", "/etc/my file") && split_file_url("file://Web01/etc/hosts") == ("web01", "/etc/hosts")
+    assert split_file_url("file:/etc/hosts") == ("", "/etc/hosts") && split_file_url("file://web01") == ("web01", "") && split_file_url("file:") == ("", "")
+}
+
+test "how a program ended reads the same under its pane and in a notice" {
+    assert how_it_ended(.Server { name: "web" }, .Exited(255)) == "the connection ended" && how_it_ended(.Shell, .Signaled(9)) == "was stopped by signal 9"
+    assert ending(.Server { name: "web" }, .Exited(255)).contains("the connection ended") && ending(.Shell, .Exited(3)).contains("the shell ended with status 3")
 }
