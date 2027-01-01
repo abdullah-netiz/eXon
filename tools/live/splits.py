@@ -19,8 +19,9 @@ k.cs("z"); time.sleep(.4); ok("Ctrl+Shift+Z shows one pane at full size",cols()=
 k.click(300,300); k.text("clear; echo SELECTME-123"); k.key("Return"); time.sleep(.4)
 # The first line of the pane holds the word: double-click it, copy, paste into a file.
 k.click(280,72); time.sleep(.02); k.btn(1); k.btn(0); time.sleep(.2); k.shot("selected")
-k.cs("c"); time.sleep(.2); k.text("cat > "+k.out+"/pasted"); k.key("Return"); time.sleep(.4); k.cs("v"); k.key("Return"); time.sleep(.3); k.key("d","Control_L"); time.sleep(.3)
-got=open(k.out+"/pasted").read().strip() if os.path.exists(k.out+"/pasted") else None
+k.cs("c"); time.sleep(.2); k.text("cat > "+k.out+"/pasted"); k.key("Return"); time.sleep(.4); k.cs("v"); k.key("Return"); time.sleep(.3); k.key("d","Control_L")
+paste=lambda: open(k.out+"/pasted").read().strip() if os.path.exists(k.out+"/pasted") else None
+k.until(paste,6); got=paste()
 ok(f"double-click selects what is under the pointer ({got!r})",got in ("SELECTME-123","SELECTME","123"))
 k.cs("w"); ok("Ctrl+Shift+W closes one pane",k.until(lambda: len(k.shells())==2)); time.sleep(.3); ok("a neighbour takes over",k.ask("echo $$") in (two,three))
 k.text("false"); k.key("Return"); time.sleep(.2); k.text("exit"); k.key("Return"); ok("exit closes a pane, even after a failed command",k.until(lambda: len(k.shells())==1)); time.sleep(.3)

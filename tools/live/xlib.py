@@ -77,7 +77,12 @@ class Desk:
         """The color at a point, as (red, green, blue)."""
         t=S.run(["import","-display",s.D,"-window","root","-crop",f"1x1+{x}+{y}","+repage","-depth","8","rgb:-"],capture_output=True).stdout
         return tuple(t[:3])
-    def ok(s,name,c): s.fails+=not c; print(("PASS " if c else "FAIL ")+name,flush=True)
+    def ok(s,name,c):
+        """Checks a value, or a function that is asked again for a while: for what EXON shows or writes a
+        moment later, which takes longer on a busy machine. Values are for what must already be so."""
+        if callable(c): c=s.until(c,6)
+        s.fails+=not c; print(("PASS " if c else "FAIL ")+name,flush=True)
+    def by_processor(s): return any(open(f).read().startswith("llvmpipe-") for f in glob.glob(f"/proc/{s.ex.pid}/task/*/comm"))
     def end(s):
         if s.ex.poll() is None: s.ex.kill()
         s.ex.wait(); s.xs.terminate(); s.xs.wait(); s.log.close(); t=open(s.out+"/log").read()
