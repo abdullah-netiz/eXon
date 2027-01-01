@@ -70,7 +70,7 @@ jobs:
       matrix:
         include:
           - { part: 1, tests: splits popouts resume palette }
-          - { part: 2, tests: servers case sound assistant }
+          - { part: 2, tests: servers case sound assistant processor }
           - { part: 3, tests: history workspaces notices links }
           - { part: 4, tests: ask research-rest research-scans wayland }
     steps:
