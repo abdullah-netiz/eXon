@@ -129,6 +129,10 @@ You can choose the theme, your own accent and background, scanlines and glow, th
 which panels sit on which side, and every key. A mistake shows in EXON's bottom bar while the rest of the file still applies;
 `exon settings check` lists all of them.
 
+Without a graphics card, as in many virtual machines, the processor has to draw EXON. Two settings start as `auto` for that
+reason: there are then no scanlines and the cursor doesn't blink, which together would cost it five to six times as much. Give `scanlines` a
+number or `cursor_blink` `true` to have them anyway.
+
 ## Keywords
 
 A keyword is your own word for one or more commands. Make one while you work, and it exists at once in every open pane:

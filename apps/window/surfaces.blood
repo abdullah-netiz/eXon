@@ -3,6 +3,8 @@
 namespace exon.window
 
 priv const FRAME_NS: u64 = 16_000_000
+/// Where the processor draws, programs need some of its time too.
+priv const SLOW_FRAME_NS: u64 = 50_000_000
 /// How often to try drawing a window the desktop isn't showing. It also says when it shows it again.
 priv const HIDDEN_RETRY_NS: u64 = 5_000_000_000
 priv const MAIN: u64 = 0
@@ -181,6 +183,9 @@ priv fn readings_visible(app: App) -> bool {
     false
 }
 
+/// The least time between two pictures.
+pub fn frame_ns(f: Frame) -> u64 { if f.by_processor { SLOW_FRAME_NS } else { FRAME_NS } }
+
 priv fn present(mut app: App, w: u64, now: u64) needs { ui.WindowHost } {
     if app.windows[w].hidden_since is .Some(at) && now - std.num.min(at, now) < HIDDEN_RETRY_NS { return }
     let panes: Vec<u64> = []
@@ -189,7 +194,7 @@ priv fn present(mut app: App, w: u64, now: u64) needs { ui.WindowHost } {
     for i in panes { if app.frame.panes[i].state.dirty || app.frame.panes[i].state.has_pending_snapshot() { changed = true } }
     let pending = app.windows[w].sh.has_pending_submit()
     if !changed && !pending { return }
-    if !pending && now - std.num.min(app.windows[w].presented_ns, now) < FRAME_NS { return }
+    if !pending && now - std.num.min(app.windows[w].presented_ns, now) < frame_ns(app.frame) { return }
     let kind: ui.engine.FrameKind = .Idle
     if changed {
         prepare(mut app, w, panes)

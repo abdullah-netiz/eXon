@@ -17,7 +17,7 @@ pub fn Frame.effects(f: Frame) -> exon.settings.Effects { if f.commands is .Some
 
 /// Over everything else, so it belongs last in a window.
 priv fn scanlines(f: Frame, look: Look, mut v: ui.View<Msg>) {
-    let strength = f.effects().scanlines
+    let strength = f.effects().scan_strength(f.by_processor)
     if strength <= 0.0 { return }
     v.col("scanlines", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
         for i in 0..scan_count(look.h) { fill(mut v, 0.0, i.to_f32() * SCAN_STEP + SCAN_STEP - 1.0, look.w, 1.0, BLACK, SCAN_DARK * strength) }

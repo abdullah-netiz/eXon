@@ -92,7 +92,7 @@ priv fn start(o: Options) -> u8
     fails { std.sys.IoError }
 {
     let home = locate_home()
-    if choose_present_mode() { home.private.push(PRESENT_MODE.clone()) }
+    for name in prepare_graphics() { home.private.push(name.clone()) }
     // A file that can't be read must not keep the terminal from opening.
     let unreadable = ""
     let text = try { read_settings(home.settings_file)? } catch {
@@ -191,7 +191,7 @@ priv fn files_of(app: App) -> Files {
     }
 }
 
-priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.WindowHost, std.sys.Clock } {
+priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let offscreen = o.screenshot is .Some(_)
     let exon.settings.Loaded { settings, problems } = exon.settings.read(text)
     if o.theme is .Some(name) { settings.colors = exon.theme.Colors { theme: name.clone(), tuning: settings.colors.tuning } }
@@ -199,6 +199,7 @@ priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.Windo
     let mode: ui.SurfaceMode = if offscreen { .Headless { scale: .Retina2x } } else { .Standard { min_w_pt: 480.0, min_h_pt: 300.0 } }
     // The desktop says when it gives EXON the keyboard, which at login may be never.
     let main = open_surface(MAIN, Look { shows: .Main, w: o.width, h: o.height, focused: offscreen }, "EXON", mode)
+    let by_processor = drawn_by_processor()
     let now = std.sys.Clock.now()
     let boot = exon.boot.Boot.start(o.boot ?? settings.startup, now, now)
     App {
@@ -207,7 +208,7 @@ priv fn open_app(o: Options, move home: Home, text: str) -> App needs { ui.Windo
         worn: settings.colors.clone(), font_pt: settings.font_size, settings_text: text.clone(), theme_for_now: o.theme.clone()
         color_icons: main.sh.has_cap(ui.CAP_ICONS)
         frame: Frame {
-            w: o.width, h: o.height, focused: offscreen, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0, workspace: exon.workspaces.MAIN.clone(), shelves: [], workspaces: []
+            w: o.width, h: o.height, focused: offscreen, by_processor, palette, clock: "", date: "", vitals: Vitals.empty(), panes: [], tabs: [], active: 0, workspace: exon.workspaces.MAIN.clone(), shelves: [], workspaces: []
             home: home.dir.clone(), keywords: [], servers: [], seen: [], research: CaseView.none(), panels: settings.show_panels, popped: [], boot: boot.frame(now)
             problem: problem_line(problems), hint: palette_hint(settings.keys), commands: .None, settings, cards: [], unseen: [], rings: []
         }
@@ -375,7 +376,7 @@ priv fn wait_ms(app: App, now: u64) -> u64 {
             if app.frame.pane_index(id) is .Some(i) && (app.frame.panes[i].state.dirty || app.frame.panes[i].state.has_pending_snapshot()) { changed = true }
         }
         let since = now - std.num.min(app.windows[w].presented_ns, now)
-        if changed { wait = std.num.min(wait, if since >= FRAME_NS { 0 } else { (FRAME_NS - since + MS - 1) / MS }) }
+        if changed { wait = std.num.min(wait, if since >= frame_ns(app.frame) { 0 } else { (frame_ns(app.frame) - since + MS - 1) / MS }) }
     }
     if !app.heard.is_empty() { return 0 }
     if notices_due(app, now) is .Some(at) { wait = std.num.min(wait, if at > now { (at - now + MS - 1) / MS } else { 0 }) }

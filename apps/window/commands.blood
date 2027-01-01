@@ -46,6 +46,8 @@ pub struct Commands {
     pub choices: Vec<Choice>
     /// The settings as they would be if the selected line were kept.
     pub draft: exon.settings.Settings
+    /// As in `Frame`: some settings follow from it until the person chooses.
+    pub by_processor: bool
     /// The action that takes the next key press as its key.
     pub rebinding: Option<exon.commands.Action> = .None
     pub asking: Option<Question> = .None
@@ -57,7 +59,7 @@ pub struct Commands {
 
 pub fn Commands.open(f: Frame, s: exon.settings.Settings) -> Commands {
     let choices = choices_for(f, s)
-    Commands { picker: exon.commands.Picker.new([choice_line(f, c) for c in choices]), choices, draft: s.clone() }
+    Commands { picker: exon.commands.Picker.new([choice_line(f, c) for c in choices]), choices, draft: s.clone(), by_processor: f.by_processor }
 }
 
 /// Brings the lines up to date after a change that leaves the palette open.
@@ -143,7 +145,7 @@ pub fn Commands.note(c: Commands, choice: Choice, f: Frame) -> str {
         .OpenWorkspace(name) => f.workspace_state(name)
         .Run(action) => if c.draft.keys.chord_of(action) is .Some(k) { k.label() } else { "" }
         .Theme(name) => if name == f.settings.colors.theme { "current" } else { "" }
-        .Turn(dial) => dial_text(dial, c.draft)
+        .Turn(dial) => dial_text(dial, c.draft, c.by_processor)
         .Say(phrase) => phrase.command()
         _ => ""
     }
@@ -168,12 +170,12 @@ pub fn Commands.preview(mut c: Commands, kept: exon.settings.Settings) {
 pub fn Commands.turn(mut c: Commands, up: bool) {
     let .Some(.Turn(dial)) = c.chosen() else { return }
     let (least, most, step) = dial_range(dial)
-    let v = dial_value(dial, c.draft)
+    let v = dial_value(dial, c.draft, c.by_processor)
     // Counted in whole steps, so going up and down again ends exactly where it began.
     let at = std.f32.round((v - least) / step)
     let next = std.f32.clamp(least + (if up { at + 1.0 } else { at - 1.0 }) * step, least, most)
     match dial {
-        .Scanlines => c.draft.effects.scanlines = next
+        .Scanlines => c.draft.effects.scanlines = .Some(next)
         .Glow => c.draft.effects.glow = next
         .Sound => c.draft.effects.sound = next
         .NoticeSound => c.draft.effects.notice_sound = next
@@ -194,9 +196,9 @@ priv fn dial_range(d: Dial) -> (f32, f32, f32) {
     }
 }
 
-priv fn dial_value(d: Dial, s: exon.settings.Settings) -> f32 {
+priv fn dial_value(d: Dial, s: exon.settings.Settings, by_processor: bool) -> f32 {
     match d {
-        .Scanlines => s.effects.scanlines
+        .Scanlines => s.effects.scan_strength(by_processor)
         .Glow => s.effects.glow
         .Sound => s.effects.sound
         .NoticeSound => s.effects.notice_sound
@@ -207,8 +209,9 @@ priv fn dial_value(d: Dial, s: exon.settings.Settings) -> f32 {
     }
 }
 
-priv fn dial_text(d: Dial, s: exon.settings.Settings) -> str {
-    let v = dial_value(d, s)
+priv fn dial_text(d: Dial, s: exon.settings.Settings, by_processor: bool) -> str {
+    let v = dial_value(d, s, by_processor)
+    if d is .Scanlines && s.effects.scanlines is .None { return if v > 0.0 { "auto: ${percent(v)}" } else { "auto: off" } }
     match d {
         .TextSize => exon.settings.number(v)
         .Brightness => "${if v > 0.004 { "+" } else { "" }}${exon.settings.number(v * 100.0)}%"
@@ -309,7 +312,7 @@ priv fn palette_line(f: Frame, c: Commands, choice: Choice, r: ui.Rect, on: bool
     label(mut v, r.x + 15.0, r.y + 5.0, r.w - 30.0, note, SMALL, if on { p.bg } else { p.text_dim }, .Right)
     if choice is .Turn(dial) {
         let (least, most, _) = dial_range(dial)
-        let share = std.f32.clamp((dial_value(dial, c.draft) - least) / (most - least), 0.0, 1.0)
+        let share = std.f32.clamp((dial_value(dial, c.draft, c.by_processor) - least) / (most - least), 0.0, 1.0)
         let bar = ui.Rect.new(r.x + r.w - 230.0, r.y + 10.0, 150.0, 4.0)
         fill(mut v, bar.x, bar.y, bar.w, bar.h, if on { p.bg } else { p.surface_high }, if on { 0.35 } else { 1.0 })
         fill(mut v, bar.x, bar.y, bar.w * share, bar.h, if on { p.bg } else { p.accent }, 1.0)

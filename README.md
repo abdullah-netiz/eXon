@@ -152,7 +152,7 @@ exon-linux-x86_64/install.sh --remove         # remove EXON and keep your own fi
 | | |
 |---|---|
 | **"could not open a window"** | EXON needs a graphics driver with Vulkan. On Fedora: `sudo dnf install mesa-vulkan-drivers`. On Ubuntu: `sudo apt install mesa-vulkan-drivers`. |
-| **It is slow in a virtual machine** | Without a graphics card, the processor draws everything. Type `exon settings` and set `glow = 0` and `scanlines = 0` under `[effects]`, and `cursor_blink = false` under `[text]`. |
+| **It is slow in a virtual machine** | Without a graphics card, the processor draws everything. EXON then leaves out the scanlines and the blinking cursor by itself. Hiding the side panels (Ctrl+Shift+B) saves the most after that. |
 | **`exon: command not found`** in another terminal | Log out and in once, so that `~/.local/bin` is on your `PATH`. |
 | **A popped-out window won't move** | GNOME draws no title bar on it. Hold the Super key and drag. |
 | **A key does nothing** | Your desktop may use it already. Give the action another key in the palette, with Tab. |
