@@ -11,13 +11,16 @@ NAMES={" ":"space","/":"slash",".":"period","-":"minus",">":"greater","_":"under
 class Desk:
     def __init__(s,num,out,size="2400x900"):
         s.D=":%d"%num; s.out=out; os.makedirs(out,exist_ok=True)
-        s.xs=S.Popen(["Xwayland",s.D,"-geometry",size,"-noreset"],stdout=S.DEVNULL,stderr=S.DEVNULL)
-        # It can take many seconds on a busy machine. Going on without it would crash this script.
-        end=time.time()+25; s.d=None
-        while not s.d and time.time()<end and s.xs.poll() is None: time.sleep(.1); s.d=X.XOpenDisplay(s.D.encode())
-        if not s.d: s.xs.kill(); raise SystemExit(f"FAIL the private X server {s.D} did not start (exit status {s.xs.poll()})")
+        said=open(out+"/xwayland","w"); server=lambda: S.Popen(["Xwayland",s.D,"-geometry",size,"-noreset"],stdout=said,stderr=said)
+        # It can take many seconds on a busy machine, and gives up at once if the desktop isn't ready for
+        # it yet. Going on without it would crash this script.
+        end=time.time()+25; s.d=None; s.xs=server()
+        while not s.d and time.time()<end:
+            time.sleep(.1); s.d=X.XOpenDisplay(s.D.encode())
+            if s.xs.poll() is not None: s.d=None; time.sleep(.4); s.xs=server()
+        if not s.d: s.xs.kill(); raise SystemExit(f"FAIL the private X server {s.D} did not start: "+open(out+"/xwayland").read()[-300:])
         s.root=X.XDefaultRootWindow(s.d); s.fails=0
-        s.env={**os.environ,"DISPLAY":s.D,"XDG_STATE_HOME":out+"/state","XDG_CACHE_HOME":out+"/cache","XDG_CONFIG_HOME":out+"/config","XDG_DATA_HOME":out+"/data"}; s.env.pop("WAYLAND_DISPLAY",None)
+        s.env={**os.environ,"DISPLAY":s.D,"XDG_STATE_HOME":out+"/state","XDG_CACHE_HOME":out+"/cache","XDG_CONFIG_HOME":out+"/config","XDG_DATA_HOME":out+"/data"}; [s.env.pop(v,None) for v in ("WAYLAND_DISPLAY","TERM_PROGRAM","TERM_PROGRAM_VERSION")] # the last two name the terminal this runs in
         s.log=open(out+"/log","w")
     def start(s,*cmd,ready=True):
         s.ex=S.Popen(cmd,env=s.env,stdout=s.log,stderr=s.log,cwd=s.out); 
@@ -30,11 +33,16 @@ class Desk:
             if s.ask("echo ready",6)=="ready": return True
         return False
     def until(s,f,t=8):
+        """Asks until the answer is yes. A process that has just ended, or a file that isn't there or isn't
+        whole yet, is a no."""
+        def yes():
+            try: return bool(f())
+            except (OSError,ValueError,LookupError): return False
         end=time.time()+t
         while time.time()<end:
-            if f(): return True
+            if yes(): return True
             time.sleep(.03)
-        return bool(f())
+        return yes()
     def windows(s):
         r,p,n,ch=U(),U(),C.c_uint(),C.POINTER(U)(); X.XQueryTree(s.d,s.root,C.byref(r),C.byref(p),C.byref(ch),C.byref(n))
         return [ch[i] for i in range(n.value) if "EXON" in s.name(ch[i])]
