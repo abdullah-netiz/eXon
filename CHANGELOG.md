@@ -11,6 +11,7 @@ The first version you can download.
 - **Your own command words:** one keyword runs several commands.
 - **Workspaces** that keep each project's tabs, and a **command history** you can search (Ctrl+Shift+H).
 - **Notices** that glitch in when a long command ends or a program calls for you, and links you open with Ctrl+click.
+- **At home in virtual machines:** without a graphics card, EXON leaves out what would keep the processor busy.
 - **An assistant** that explains the last command (Ctrl+Shift+E), using the Claude Code on your computer.
 - **Saved SSH servers,** and **research tools** that stay inside what you wrote down as allowed.
 

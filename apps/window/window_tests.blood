@@ -363,10 +363,28 @@ test "the last character is taken off whole" {
     assert without_last("né") == "n" && without_last("a") == "" && without_last("") == ""
 }
 
+test "without a graphics card, scanlines wait to be asked for" {
+    assert has_drawing_thread(["exon-window", "llvmpipe-0"]) && !has_drawing_thread(["exon-window", "exon-windo:cs0", "WSI swapchain q"])
+    let f = sample_frame(1360.0, 1)
+    assert palette(f, "scanlines").note(.Turn { dial: .Scanlines }, f) == "auto: 30%"
+    f.by_processor = true
+    let c = palette(f, "scanlines")
+    assert c.note(.Turn { dial: .Scanlines }, f) == "auto: off" && frame_ns(f) > frame_ns(sample_frame(1360.0, 1))
+    c.turn(true)
+    assert c.note(.Turn { dial: .Scanlines }, f) == "5%"
+}
+
 test "glow fades with distance and is gone at 0" {
     for i in 1..12u64 { assert ring_light(i, 12, 1.0) < ring_light(i - 1, 12, 1.0) }
     // The last ring is too faint to be seen as an edge.
     assert ring_light(0, 12, 1.0) <= 0.2 && ring_light(11, 12, 1.0) < 0.001 && ring_light(0, 12, 0.0) == 0.0
+}
+
+test "glow turns round a corner without a seam" {
+    // Next to the edge it is the same light as along the edge, and it fades the same way outwards.
+    for i in 0..12u64 { assert (corner_light(i, 0, 12, 1.0) - ring_light(i, 12, 1.0)).abs() < 0.02 }
+    for i in 1..12u64 { assert corner_light(i, i, 12, 1.0) <= corner_light(i - 1, i - 1, 12, 1.0) && corner_light(i, 3, 12, 1.0) == corner_light(3, i, 12, 1.0) }
+    assert corner_light(11, 11, 12, 1.0) == 0.0 && corner_light(0, 0, 12, 0.0) == 0.0
 }
 
 test "scanlines cover the window and nothing below it" {
@@ -375,15 +393,15 @@ test "scanlines cover the window and nothing below it" {
 
 test "effects are tried in the palette before they are kept" {
     let f = sample_frame(1360.0, 1)
-    f.settings.effects = exon.settings.Effects { scanlines: 0.0, glow: 0.5 }
+    f.settings.effects = exon.settings.Effects { scanlines: .Some(0.0), glow: 0.5 }
     assert f.effects() == f.settings.effects
     let c = palette(f, "scanlines")
     assert c.note(.Turn { dial: .Scanlines }, f) == "off"
     c.turn(true)
     f.commands = .Some(c)
-    assert f.effects().scanlines == 0.05 && f.effects().glow == 0.5
+    assert f.effects().scanlines == .Some(0.05) && f.effects().glow == 0.5
     f.commands = .None
-    assert f.effects().scanlines == 0.0
+    assert f.effects().scanlines == .Some(0.0)
 }
 
 priv const RUNS: str = "{\"run\":1,\"at\":\"2027-01-20T10:00:00Z\",\"event\":\"start\",\"module\":\"dns\",\"target\":\"lab.example\",\"command\":\"\",\"result\":\"\",\"notes\":[]}\n{\"run\":1,\"at\":\"\",\"event\":\"end\",\"module\":\"\",\"target\":\"\",\"command\":\"\",\"result\":\"3 records\",\"notes\":[]}\n{\"run\":2,\"at\":\"\",\"event\":\"refused\",\"module\":\"http\",\"target\":\"x.example\",\"command\":\"\",\"result\":\"no\",\"notes\":[]}\n{\"run\":3,\"at\":\"\",\"event\":\"start\",\"module\":\"ports\",\"target\":\"10.0.0.5\",\"command\":\"\",\"result\":\"\",\"notes\":[]}\n"

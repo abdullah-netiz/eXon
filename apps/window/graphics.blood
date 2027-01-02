@@ -1,0 +1,38 @@
+/// How EXON's pictures get to the screen: what Mesa, the usual graphics driver, is asked for, and
+/// whether there is a graphics card at all.
+namespace exon.window
+
+/// Mesa normally hands frames to the desktop with a request to show them in order and at a set time.
+/// When nothing else moves on the screen, GNOME (seen with mutter 50.4 and Mesa 26.1.8) can then leave
+/// the newest frame waiting and never say that it was shown, so the clock stops until something else
+/// is drawn. The window library already waits for the desktop between frames, so the driver need not,
+/// and its "mailbox" mode leaves that request out without tearing. `tools/live/wayland.py` checks that
+/// the picture keeps moving.
+priv const PRESENT_MODE: str = "MESA_VK_WSI_PRESENT_MODE"
+/// How many threads draw when the processor has to.
+priv const DRAWING_THREADS: str = "LP_NUM_THREADS"
+/// What Mesa calls them, before their number. They exist only then.
+priv const DRAWING_THREAD: str = "llvmpipe-"
+
+priv extern service ProcessEnv {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
+}
+
+/// Must run before the first window opens and before any thread starts. Answers the variables it set,
+/// so that shells can be started without them; a value the person chose stays.
+priv fn prepare_graphics() -> Vec<str> needs { std.sys.Env, std.os.Libc, ProcessEnv } {
+    let set: Vec<str> = []
+    if std.sys.Env.var(PRESENT_MODE) is .None && ProcessEnv.setenv(c"MESA_VK_WSI_PRESENT_MODE", c"mailbox", 0) == 0 { set.push(PRESENT_MODE.clone()) }
+    // With a single core Mesa draws without a thread of its own, and nothing would show that it does.
+    if std.os.cpu_count() == 1 && std.sys.Env.var(DRAWING_THREADS) is .None && ProcessEnv.setenv(c"LP_NUM_THREADS", c"1", 0) == 0 { set.push(DRAWING_THREADS.clone()) }
+    set
+}
+
+/// Whether the processor draws EXON's window, as in a virtual machine without a graphics card. Known
+/// once a window is open.
+priv fn drawn_by_processor() -> bool needs { std.sys.Fs } {
+    let threads = try { std.sys.Fs.list("/proc/self/task")? } catch { std.sys.IoError { .. } => Vec.new<std.sys.DirEntry>() }
+    has_drawing_thread([read_text("/proc/self/task/${t.name}/comm") ?? "" for t in threads])
+}
+
+pub fn has_drawing_thread(names: Vec<str>) -> bool { names.any { n => n.starts_with(DRAWING_THREAD) } }

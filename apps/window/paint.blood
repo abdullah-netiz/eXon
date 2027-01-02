@@ -71,8 +71,16 @@ priv fn fill(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: exon.theme.
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ink(c, a) })
 }
 
-priv fn outline(mut v: ui.View<Msg>, r: ui.Rect, c: exon.theme.Rgb) {
-    let _ = v.paint_rect(ui.PaintRect { at: r, fill: ui.Color.clear(), border_w: 1.0, border_color: ink(c, 1.0) })
+priv fn outline(mut v: ui.View<Msg>, r: ui.Rect, c: exon.theme.Rgb) { edge(mut v, r, c, 1.0) }
+
+/// A line one point wide just inside a rectangle. Four thin shapes, because a single one with a border
+/// would also cost everything inside it.
+priv fn edge(mut v: ui.View<Msg>, r: ui.Rect, c: exon.theme.Rgb, a: f32) {
+    if r.w <= 2.0 || r.h <= 2.0 { return }
+    fill(mut v, r.x, r.y, r.w, 1.0, c, a)
+    fill(mut v, r.x, r.y + r.h - 1.0, r.w, 1.0, c, a)
+    fill(mut v, r.x, r.y + 1.0, 1.0, r.h - 2.0, c, a)
+    fill(mut v, r.x + r.w - 1.0, r.y + 1.0, 1.0, r.h - 2.0, c, a)
 }
 
 priv fn label(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, text: str, size: f32, c: exon.theme.Rgb, align: ui.TextAlign) {

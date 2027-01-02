@@ -6,6 +6,9 @@ namespace exon.window
 priv const SCAN_STEP: f32 = 3.0
 /// How dark a line is at full strength. Even then, text keeps most of its light.
 priv const SCAN_DARK: f32 = 0.42
+/// Up to this many square points, light is drawn as whole rings. Each ring also costs the empty space
+/// inside it, which around a whole terminal is millions of points in every picture.
+priv const SMALL_AREA: f32 = 4_000.0
 /// The light inside the focused pane reaches this far over its text.
 priv const INNER_RINGS: u64 = 14
 
@@ -14,7 +17,7 @@ pub fn Frame.effects(f: Frame) -> exon.settings.Effects { if f.commands is .Some
 
 /// Over everything else, so it belongs last in a window.
 priv fn scanlines(f: Frame, look: Look, mut v: ui.View<Msg>) {
-    let strength = f.effects().scanlines
+    let strength = f.effects().scan_strength(f.by_processor)
     if strength <= 0.0 { return }
     v.col("scanlines", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
         for i in 0..scan_count(look.h) { fill(mut v, 0.0, i.to_f32() * SCAN_STEP + SCAN_STEP - 1.0, look.w, 1.0, BLACK, SCAN_DARK * strength) }
@@ -36,10 +39,44 @@ pub fn ring_light(at: u64, rings: u64, strength: f32) -> f32 {
 priv fn halo(f: Frame, mut v: ui.View<Msg>, r: ui.Rect, c: exon.theme.Rgb, rings: u64) {
     let strength = f.effects().glow
     if strength <= 0.0 { return }
+    // Around something small, whole rings are the fewest shapes.
+    if r.w * r.h <= SMALL_AREA {
+        for i in 0..rings {
+            let d = i.to_f32() + 1.0
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x - d, r.y - d, r.w + d * 2.0, r.h + d * 2.0), fill: ui.Color.clear(), border_w: 1.0, border_color: ink(c, ring_light(i, rings, strength)), radius: d })
+        }
+        return
+    }
     for i in 0..rings {
         let d = i.to_f32() + 1.0
-        ring(mut v, ui.Rect.new(r.x - d, r.y - d, r.w + d * 2.0, r.h + d * 2.0), c, ring_light(i, rings, strength), d)
+        let a = ring_light(i, rings, strength)
+        fill(mut v, r.x, r.y - d, r.w, 1.0, c, a)
+        fill(mut v, r.x, r.y + r.h + d - 1.0, r.w, 1.0, c, a)
+        fill(mut v, r.x - d, r.y, 1.0, r.h, c, a)
+        fill(mut v, r.x + r.w + d - 1.0, r.y, 1.0, r.h, c, a)
     }
+    for i in 0..rings {
+        for j in 0..rings {
+            let a = corner_light(i, j, rings, strength)
+            if a <= 0.0 { continue }
+            let (dx, dy) = (i.to_f32(), j.to_f32())
+            fill(mut v, r.x - dx - 1.0, r.y - dy - 1.0, 1.0, 1.0, c, a)
+            fill(mut v, r.x + r.w + dx, r.y - dy - 1.0, 1.0, 1.0, c, a)
+            fill(mut v, r.x - dx - 1.0, r.y + r.h + dy, 1.0, 1.0, c, a)
+            fill(mut v, r.x + r.w + dx, r.y + r.h + dy, 1.0, 1.0, c, a)
+        }
+    }
+}
+
+/// The light in a corner, `dx` and `dy` whole points away from it, so that the rings turn round it.
+pub fn corner_light(dx: u64, dy: u64, rings: u64, strength: f32) -> f32 {
+    let x = dx.to_f32() + 0.5
+    let y = dy.to_f32() + 0.5
+    let away = std.f32.max(std.f32.sqrt(x * x + y * y) - 0.5, 0.0)
+    let ring = away.to_u64()
+    if ring >= rings { return 0.0 }
+    let outer = away - ring.to_f32()
+    ring_light(ring, rings, strength) * (1.0 - outer) + ring_light(ring + 1, rings, strength) * outer
 }
 
 /// Light falling inward from the edge of the focused pane, over its text.
@@ -49,14 +86,9 @@ priv fn inner_light(f: Frame, mut v: ui.View<Msg>, r: ui.Rect) {
     v.col("light", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
         for i in 0..INNER_RINGS {
             let d = i.to_f32() + 1.0
-            ring(mut v, ui.Rect.new(r.x + d, r.y + d, r.w - d * 2.0, r.h - d * 2.0), f.palette.accent, ring_light(i, INNER_RINGS, strength) * 0.7, 0.0)
+            edge(mut v, ui.Rect.new(r.x + d, r.y + d, r.w - d * 2.0, r.h - d * 2.0), f.palette.accent, ring_light(i, INNER_RINGS, strength) * 0.7)
         }
     }
-}
-
-priv fn ring(mut v: ui.View<Msg>, r: ui.Rect, c: exon.theme.Rgb, a: f32, radius: f32) {
-    if r.w <= 0.0 || r.h <= 0.0 { return }
-    let _ = v.paint_rect(ui.PaintRect { at: r, fill: ui.Color.clear(), border_w: 1.0, border_color: ink(c, a), radius })
 }
 
 /// A label with light around its letters: the same letters again, faint and a little to every side.

@@ -52,6 +52,8 @@ pub struct Frame {
     pub w: f32
     pub h: f32
     pub focused: bool
+    /// There is no graphics card, so every picture takes the processor's time.
+    pub by_processor: bool = false
     pub palette: exon.theme.Palette
     pub clock: str
     pub date: str

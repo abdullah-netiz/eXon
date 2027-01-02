@@ -23,7 +23,7 @@ priv fn reload(mut app: App, shells: view Shells, text: str, now: u64) needs { u
     app.frame.hint = palette_hint(next.keys)
     // Only a change in the file moves the panels: they may have been toggled by hand since.
     if next.show_panels != before.show_panels { app.frame.panels = next.show_panels }
-    for i in 0..app.frame.panes.len() { app.frame.panes[i].state.cursor_blink_enabled = next.cursor_blink }
+    for i in 0..app.frame.panes.len() { app.frame.panes[i].state.cursor_blink_enabled = next.blinks(app.frame.by_processor) }
     if app.frame.commands is .Some(open) {
         let c = open.clone()
         c.refresh(app.frame, next)

@@ -56,7 +56,7 @@ priv fn add_pane(mut app: App, id: u64, cwd: str, size: vt.GridSize, launch: Lau
     state.set_custom_theme(app.theme.clone(), .Dark)
     state.mono_face = ui.FACE_MONO
     state.color_emoji_icons = app.color_icons
-    state.cursor_blink_enabled = app.frame.settings.cursor_blink
+    state.cursor_blink_enabled = app.frame.settings.blinks(app.frame.by_processor)
     let title = match launch {
         .Shell => "shell"
         .Program(_) => "editor"

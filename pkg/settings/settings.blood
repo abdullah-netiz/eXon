@@ -7,19 +7,24 @@ namespace exon.settings
 pub const MIN_FONT: f32 = 7.0
 pub const MAX_FONT: f32 = 32.0
 pub const USUAL_FONT: f32 = 12.5
+/// What `auto` stands for where a graphics card draws.
+priv const USUAL_SCANLINES: f32 = 0.3
 priv const MAX_SCROLLBACK: u64 = 200_000
 priv const MAX_SECONDS: f32 = 86_400.0
 
 /// What makes it feel like an old machine, each from 0 (off) to 1.
 @derive(Copy, Eq, Show)
 pub struct Effects {
-    pub scanlines: f32 = 0.3
+    /// `.None` is `auto`: off where the processor has to draw, because these cost it the most.
+    pub scanlines: Option<f32> = .None
     pub glow: f32 = 0.6
     /// The volume of the startup sound.
     pub sound: f32 = 0.5
     /// The volume of notices.
     pub notice_sound: f32 = 0.3
 }
+
+pub fn Effects.scan_strength(e: Effects, by_processor: bool) -> f32 { e.scanlines ?? (if by_processor { 0.0 } else { USUAL_SCANLINES }) }
 
 /// What EXON tells you about terminals you aren't looking at.
 @derive(Copy, Eq, Show)
@@ -47,7 +52,8 @@ pub struct Settings {
     pub effects: Effects
     pub startup: exon.boot.Style
     pub font_size: f32
-    pub cursor_blink: bool
+    /// `.None` is `auto`: not where the processor has to draw, because every blink is a new picture.
+    pub cursor_blink: Option<bool>
     /// Lines kept per terminal.
     pub scrollback: u64
     /// Whether the side panels are open when EXON starts.
@@ -62,10 +68,12 @@ pub struct Settings {
 
 pub fn Settings.usual() -> Settings {
     Settings {
-        colors: exon.theme.Colors {}, effects: Effects {}, startup: .Glitch, font_size: USUAL_FONT, cursor_blink: true, scrollback: 10_000
+        colors: exon.theme.Colors {}, effects: Effects {}, startup: .Glitch, font_size: USUAL_FONT, cursor_blink: .None, scrollback: 10_000
         show_panels: true, docks: Docks.usual(), assistant: Assistant { provider: .ClaudeCode, model: "", command: [] }, history: true, notices: Notices {}, keys: exon.commands.Keymap.usual()
     }
 }
+
+pub fn Settings.blinks(s: Settings, by_processor: bool) -> bool { s.cursor_blink ?? !by_processor }
 
 pub struct Loaded {
     pub settings: Settings
@@ -118,7 +126,7 @@ priv fn apply(mut s: Settings, path: str, v: toml.Value) fails { Wrong } {
         "colors.strength" => s.colors.tuning.saturation = number_of(v, 0.0, 2.0)?
         "colors.brightness" => s.colors.tuning.lightness = number_of(v, -0.5, 0.5)?
         "colors.blend" => s.colors.tuning.unify = number_of(v, 0.0, 1.0)?
-        "effects.scanlines" => s.effects.scanlines = number_of(v, 0.0, 1.0)?
+        "effects.scanlines" => s.effects.scanlines = if is_auto(v) { .None } else { .Some(number_of(v, 0.0, 1.0)?) }
         "effects.glow" => s.effects.glow = number_of(v, 0.0, 1.0)?
         "effects.sound" => s.effects.sound = number_of(v, 0.0, 1.0)?
         "effects.notice_sound" => s.effects.notice_sound = number_of(v, 0.0, 1.0)?
@@ -127,7 +135,7 @@ priv fn apply(mut s: Settings, path: str, v: toml.Value) fails { Wrong } {
         "notices.commands" => s.notices.commands = number_of(v, 0.0, MAX_SECONDS)?.to_u64()
         "notices.desktop" => s.notices.desktop = flag_of(v)?
         "text.size" => s.font_size = number_of(v, MIN_FONT, MAX_FONT)?
-        "text.cursor_blink" => s.cursor_blink = flag_of(v)?
+        "text.cursor_blink" => s.cursor_blink = if is_auto(v) { .None } else { .Some(flag_of(v)?) }
         "text.scrollback" => s.scrollback = number_of(v, 0.0, MAX_SCROLLBACK.to_f32())?.to_u64()
         "panels.show" => s.show_panels = flag_of(v)?
         "panels.left" => {
@@ -180,6 +188,8 @@ priv fn text_of(v: toml.Value) -> str fails { Wrong } {
     let .Str(s) = v else { fail Wrong { message: "put the value in quotes" } }
     s.clone()
 }
+
+priv fn is_auto(v: toml.Value) -> bool { v is .Str(s) && s == "auto" }
 
 priv fn style_of(v: toml.Value) -> exon.boot.Style fails { Wrong } {
     match text_of(v)? {
@@ -250,7 +260,8 @@ pub fn change(text: str, c: Change) -> str fails { toml.EditError } {
             set(two, "colors.blend", number(t.unify))?
         }
         .Effects(e) => {
-            let light = set(set(base, "effects.scanlines", number(e.scanlines))?, "effects.glow", number(e.glow))?
+            let lines = if e.scanlines is .Some(n) { number(n) } else { "\"auto\"" }
+            let light = set(set(base, "effects.scanlines", lines)?, "effects.glow", number(e.glow))?
             set(set(light, "effects.sound", number(e.sound))?, "effects.notice_sound", number(e.notice_sound))?
         }
         .FontSize(size) => set(base, "text.size", number(size))?
@@ -289,7 +300,7 @@ blend = 0.35                # how far terminal colors lean to the theme: 0 to 1
 # background = "#070605"
 
 [effects]
-scanlines = 0.3             # lines of an old screen: 0 is off, 1 is strong
+scanlines = "auto"          # lines of an old screen: 0 is off, 1 is strong, auto is 0.3 or off without a graphics card
 glow = 0.6                  # soft light around what matters: 0 is off, 1 is strong
 sound = 0.5                 # the glitch you hear with the opening animation: 0 is silent
 notice_sound = 0.3          # the short one of a notice
@@ -303,7 +314,7 @@ desktop = true              # through your desktop too, while you are in another
 
 [text]
 size = 12.5
-cursor_blink = true
+cursor_blink = "auto"       # true, false, or auto: only with a graphics card
 scrollback = 10000          # lines kept in each new terminal
 
 [panels]
